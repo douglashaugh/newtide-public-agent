@@ -75,6 +75,7 @@ class NPA_Admin {
 		add_action( 'admin_post_npa_print_mcp_guide', array( $this, 'handle_print_mcp_guide' ) );
 		add_action( 'admin_post_npa_dismiss_whats_new', array( $this, 'handle_dismiss_whats_new' ) );
 		add_action( 'admin_post_npa_clear_diagnostics', array( $this, 'handle_clear_diagnostics' ) );
+		add_action( 'admin_post_npa_flush_search_cache', array( $this, 'handle_flush_search_cache' ) );
 		add_action( 'admin_notices', array( $this, 'whats_new_notice' ) );
 	}
 
@@ -727,6 +728,33 @@ class NPA_Admin {
 	}
 
 	/**
+	 * Drop every kept search answer (0.19.0), so the next search of each
+	 * question goes back to the agent.
+	 *
+	 * @return void
+	 */
+	public function handle_flush_search_cache() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'You do not have permission to do this.', 'newtide-public-agent' ) );
+		}
+		check_admin_referer( 'npa_flush_search_cache' );
+
+		$flushed = $this->plugin->search->flush_cache();
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page'               => self::SLUG,
+					'tab'                => 'status',
+					'npa_search_flushed' => (int) $flushed,
+				),
+				admin_url( 'admin.php' )
+			) . '#npa-search-status'
+		);
+		exit;
+	}
+
+	/**
 	 * Delete stored transcripts — either everything, or only what has aged past
 	 * the retention window. Destructive and irreversible, so it is a POST behind
 	 * a capability check and a nonce, never a link.
@@ -953,6 +981,7 @@ class NPA_Admin {
 			'agent'      => __( 'Agent', 'newtide-public-agent' ),
 			'appearance' => __( 'Appearance', 'newtide-public-agent' ),
 			'behavior'   => __( 'Behavior', 'newtide-public-agent' ),
+			'search'     => __( 'Search', 'newtide-public-agent' ),
 			'knowledge'  => __( 'Site knowledge', 'newtide-public-agent' ),
 			'additional' => __( 'Additional Agents', 'newtide-public-agent' ),
 			'conversations' => __( 'Conversations', 'newtide-public-agent' ),

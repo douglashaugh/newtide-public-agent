@@ -1086,3 +1086,491 @@
 	font-variant-numeric: tabular-nums;
 	text-align: right;
 }
+
+/* ---------------------------------------------------------------------------
+   Agent-powered site search (0.19.0).
+
+   The search block lives in the page, not in the floating widget, so it has
+   the same tokens the widget sets on its root, and the rendered answer
+   reuses the --rich rules above (the body carries that class). Theme-token
+   first: headings and body text inherit the theme; only the surfaces, borders
+   and the accent are ours.
+
+   Unlike the floating widget, the block does not follow the device's colour
+   scheme on its own: it sits inside the page, and the page decides. Dark
+   tokens apply with the owner's Colour scheme set to Dark, or when a theme
+   adds the --theme-dark class through the npa_search_classes filter.
+   --------------------------------------------------------------------------- */
+
+.newtide-search {
+	--npa-accent: #2563eb;
+	--npa-surface: #ffffff;
+	--npa-text: #1e1e1e;
+	--npa-muted: #f0f0f1;
+	--npa-border: #dcdcde;
+	--npa-viz-1: #2a78d6;
+	--npa-viz-2: #eb6834;
+	--npa-viz-3: #1baf7a;
+	--npa-viz-4: #eda100;
+	--npa-viz-grid: #e1e0d9;
+	--npa-viz-axis: #c3c2b7;
+	--npa-viz-muted: #6f6e69;
+	--npa-viz-ink2: #52514e;
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 72rem;
+	margin: 0 auto;
+	padding: 1.5rem 1rem 3rem;
+	font-family: inherit;
+	line-height: 1.55;
+}
+
+.newtide-search *,
+.newtide-search *::before,
+.newtide-search *::after {
+	box-sizing: inherit;
+}
+
+.newtide-search--theme-dark {
+	--npa-surface: #1e1e1e;
+	--npa-text: #f0f0f1;
+	--npa-muted: #2f2f2f;
+	--npa-border: #3a3a3a;
+	--npa-viz-1: #3987e5;
+	--npa-viz-2: #d95926;
+	--npa-viz-3: #199e70;
+	--npa-viz-4: #c98500;
+	--npa-viz-grid: #323230;
+	--npa-viz-axis: #4a4945;
+	--npa-viz-muted: #9a988f;
+	--npa-viz-ink2: #c3c2b7;
+}
+
+.newtide-search__heading {
+	margin: 0 0 1rem;
+	font-size: var( --wp--preset--font-size--x-large, 2rem );
+	line-height: 1.2;
+}
+
+/* The box. A pill, large enough to read a whole question back. */
+.newtide-search__form {
+	display: flex;
+	align-items: stretch;
+	gap: 0.5rem;
+	margin: 0 0 1.75rem;
+}
+
+.newtide-search__input {
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 0.8rem 1.1rem;
+	font: inherit;
+	font-size: var( --wp--preset--font-size--medium, 1.1rem );
+	line-height: 1.4;
+	color: var( --npa-text );
+	background: var( --npa-surface );
+	border: 1px solid var( --npa-border );
+	border-radius: 999px;
+	box-shadow: none;
+	appearance: none;
+	-webkit-appearance: none;
+}
+
+.newtide-search__input:focus {
+	outline: 2px solid var( --npa-accent );
+	outline-offset: 2px;
+	border-color: var( --npa-accent );
+}
+
+.newtide-search__submit {
+	flex: 0 0 auto;
+	padding: 0.8rem 1.4rem;
+	font: inherit;
+	font-weight: 600;
+	color: #fff;
+	background: var( --npa-accent );
+	border: 1px solid var( --npa-accent );
+	border-radius: 999px;
+	cursor: pointer;
+}
+
+.newtide-search__submit:hover,
+.newtide-search__submit:focus-visible {
+	filter: brightness( 0.92 );
+}
+
+.newtide-search__submit:focus-visible {
+	outline: 2px solid var( --npa-accent );
+	outline-offset: 3px;
+}
+
+/* Answer beside the matching pages, stacked on a phone. */
+.newtide-search__layout {
+	display: grid;
+	grid-template-columns: minmax( 0, 1fr );
+	gap: 2rem;
+	align-items: start;
+}
+
+@media ( min-width: 60rem ) {
+	.newtide-search__layout {
+		grid-template-columns: minmax( 0, 2fr ) minmax( 16rem, 1fr );
+		gap: 2.5rem;
+	}
+}
+
+.newtide-search__layout--single {
+	grid-template-columns: minmax( 0, 1fr );
+}
+
+.newtide-search__eyebrow {
+	margin: 0 0 0.6rem;
+	font-size: var( --wp--preset--font-size--small, 0.85rem );
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	opacity: 0.7;
+}
+
+.newtide-search__sub {
+	margin: 1.25rem 0 0.6rem;
+	font-size: var( --wp--preset--font-size--small, 0.95rem );
+	font-weight: 700;
+}
+
+.newtide-search__card {
+	padding: 1.25rem 1.5rem;
+	color: var( --npa-text );
+	background: var( --npa-surface );
+	border: 1px solid var( --npa-border );
+	border-radius: 14px;
+}
+
+/* The rendered answer. --rich gives it the widget's Markdown rules; these
+   loosen them for a page rather than a bubble. */
+.newtide-search__body {
+	font-size: var( --wp--preset--font-size--medium, 1.05rem );
+}
+
+.newtide-search__body > p:first-child {
+	font-size: 1.12em;
+	font-weight: 500;
+}
+
+/* Headings and links inside the card take the card's colours, not the
+   theme's: a navy heading on a dark card would vanish. */
+.newtide-search__card h2,
+.newtide-search__card h3,
+.newtide-search__card h4 {
+	color: inherit;
+}
+
+.newtide-search__body.is-live::after {
+	content: '';
+	display: inline-block;
+	width: 0.55em;
+	height: 1em;
+	margin-left: 0.15em;
+	vertical-align: -0.15em;
+	background: var( --npa-accent );
+	opacity: 0.7;
+	animation: npa-search-caret 1s steps( 2, start ) infinite;
+}
+
+@keyframes npa-search-caret {
+	to {
+		visibility: hidden;
+	}
+}
+
+.newtide-search__body table {
+	display: table;
+	width: 100%;
+	border-collapse: collapse;
+	margin: 0 0 0.8em;
+}
+
+.newtide-search__body th,
+.newtide-search__body td {
+	padding: 0.35em 0.6em;
+	border-bottom: 1px solid var( --npa-border );
+	text-align: left;
+	vertical-align: top;
+}
+
+.newtide-search__body a {
+	color: var( --npa-accent );
+	text-decoration: underline;
+}
+
+/* While the agent is thinking: three grey lines and a status sentence. */
+.newtide-search__status {
+	display: grid;
+	gap: 0.6rem;
+	padding: 0.25rem 0 0.5rem;
+}
+
+.newtide-search__status[hidden] {
+	display: none;
+}
+
+.newtide-search__skeleton {
+	display: block;
+	height: 0.9em;
+	border-radius: 4px;
+	background: linear-gradient( 90deg, var( --npa-muted ) 25%, var( --npa-border ) 50%, var( --npa-muted ) 75% );
+	background-size: 200% 100%;
+	animation: npa-search-shimmer 1.6s linear infinite;
+}
+
+.newtide-search__skeleton--short {
+	width: 60%;
+}
+
+@keyframes npa-search-shimmer {
+	to {
+		background-position: -200% 0;
+	}
+}
+
+.newtide-search__status-text {
+	font-size: var( --wp--preset--font-size--small, 0.9rem );
+	opacity: 0.75;
+}
+
+@media ( prefers-reduced-motion: reduce ) {
+	.newtide-search__skeleton,
+	.newtide-search__body.is-live::after {
+		animation: none;
+	}
+}
+
+/* Source cards: where the answer came from, one per page. */
+.newtide-search__sources {
+	display: grid;
+	grid-template-columns: repeat( auto-fill, minmax( 13rem, 1fr ) );
+	gap: 0.6rem;
+}
+
+.newtide-search__source {
+	display: flex;
+	flex-direction: column;
+	gap: 0.2rem;
+	padding: 0.7rem 0.9rem;
+	color: var( --npa-text );
+	text-decoration: none;
+	background: var( --npa-muted );
+	border: 1px solid var( --npa-border );
+	border-radius: 10px;
+	transition: border-color 0.15s ease;
+}
+
+.newtide-search__source:hover,
+.newtide-search__source:focus-visible {
+	border-color: var( --npa-accent );
+	text-decoration: none;
+}
+
+.newtide-search__source:focus-visible {
+	outline: 2px solid var( --npa-accent );
+	outline-offset: 2px;
+}
+
+.newtide-search__source-title {
+	font-weight: 600;
+	line-height: 1.3;
+}
+
+.newtide-search__source-url {
+	font-size: var( --wp--preset--font-size--small, 0.8rem );
+	opacity: 0.65;
+	overflow-wrap: anywhere;
+}
+
+/* Chips: example questions on the empty page, follow-ups under an answer. */
+.newtide-search__followups {
+	margin-top: 1.5rem;
+}
+
+.newtide-search__chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+
+.newtide-search__chip {
+	display: inline-block;
+	padding: 0.45rem 0.95rem;
+	font: inherit;
+	font-size: var( --wp--preset--font-size--small, 0.95rem );
+	line-height: 1.3;
+	color: var( --npa-accent );
+	text-decoration: none;
+	background: transparent;
+	border: 1px solid var( --npa-accent );
+	border-radius: 999px;
+	cursor: pointer;
+	transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.newtide-search__chip:hover,
+.newtide-search__chip:focus-visible {
+	color: #fff;
+	background: var( --npa-accent );
+	text-decoration: none;
+}
+
+.newtide-search__chip:focus-visible {
+	outline: 2px solid var( --npa-accent );
+	outline-offset: 3px;
+}
+
+/* Under the answer: thumbs, copy, continue in chat, save. */
+.newtide-search__actions {
+	margin-top: 1.25rem;
+	padding-top: 1rem;
+	border-top: 1px solid var( --npa-border );
+}
+
+.newtide-search__actions[hidden],
+.newtide-search__sources-wrap[hidden],
+.newtide-search__followups[hidden] {
+	display: none;
+}
+
+.newtide-search__rate {
+	margin: 0 0 0.75rem;
+}
+
+.newtide-search__rate-label {
+	margin-right: 0.35rem;
+	font-size: var( --wp--preset--font-size--small, 0.9rem );
+	opacity: 0.8;
+}
+
+.newtide-search__tools {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+
+.newtide-search__tool {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	padding: 0.45rem 0.85rem;
+	font: inherit;
+	font-size: var( --wp--preset--font-size--small, 0.9rem );
+	color: inherit;
+	background: var( --npa-muted );
+	border: 1px solid var( --npa-border );
+	border-radius: 8px;
+	cursor: pointer;
+}
+
+.newtide-search__tool:hover,
+.newtide-search__tool:focus-visible {
+	border-color: var( --npa-accent );
+}
+
+.newtide-search__tool:focus-visible {
+	outline: 2px solid var( --npa-accent );
+	outline-offset: 2px;
+}
+
+.newtide-search__tool--chat {
+	color: #fff;
+	background: var( --npa-accent );
+	border-color: var( --npa-accent );
+}
+
+.newtide-search__tool--chat:hover,
+.newtide-search__tool--chat:focus-visible {
+	filter: brightness( 0.92 );
+}
+
+.newtide-search__tool[disabled] {
+	opacity: 0.6;
+	cursor: default;
+}
+
+.newtide-search__link {
+	padding: 0;
+	font: inherit;
+	color: var( --npa-accent );
+	text-decoration: underline;
+	background: none;
+	border: 0;
+	cursor: pointer;
+}
+
+.newtide-search__note {
+	margin: 0.75rem 0 0;
+	font-size: var( --wp--preset--font-size--small, 0.88rem );
+	opacity: 0.75;
+}
+
+.newtide-search__error {
+	margin: 0;
+}
+
+.newtide-search__ref {
+	font-size: var( --wp--preset--font-size--small, 0.85rem );
+	opacity: 0.7;
+}
+
+/* Matching pages: the classic list, quiet beside the answer. */
+.newtide-search__match-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.newtide-search__match {
+	padding: 0.8rem 0;
+	border-bottom: 1px solid var( --npa-border );
+}
+
+.newtide-search__match:first-child {
+	padding-top: 0;
+}
+
+.newtide-search__match-type {
+	display: block;
+	margin-bottom: 0.15rem;
+	font-size: var( --wp--preset--font-size--small, 0.75rem );
+	font-weight: 600;
+	letter-spacing: 0.05em;
+	text-transform: uppercase;
+	opacity: 0.6;
+}
+
+.newtide-search__match-title {
+	font-weight: 600;
+	line-height: 1.3;
+	color: inherit;
+	text-decoration: none;
+}
+
+.newtide-search__match-title:hover,
+.newtide-search__match-title:focus-visible {
+	color: var( --npa-accent );
+	text-decoration: underline;
+}
+
+.newtide-search__match-sub {
+	margin: 0.25rem 0 0;
+	font-size: var( --wp--preset--font-size--small, 0.9rem );
+	opacity: 0.8;
+}
+
+.newtide-search__match-date {
+	display: block;
+	margin-top: 0.2rem;
+	font-size: var( --wp--preset--font-size--small, 0.8rem );
+	opacity: 0.6;
+}
+
+.newtide-search__examples {
+	margin-top: -0.5rem;
+}

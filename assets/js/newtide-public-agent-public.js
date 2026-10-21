@@ -1504,6 +1504,32 @@
 		this.sendMessage( question );
 	};
 
+	/* Pick up an exchange that happened elsewhere on the page — a search
+	   answer (0.19.0) — so the visitor can keep asking without retyping. The
+	   server already holds the exchange under this conversation id; this only
+	   puts it on screen. */
+	Widget.prototype.resume = function ( conversationId, question, reply, replyHtml ) {
+		if ( ! this.open ) {
+			this.openPanel();
+		}
+		this.clearPrompts();
+		this.conversationId = String( conversationId || '' );
+		this.resetPending = ! this.conversationId;
+		this.greeted = true;
+
+		question = String( question || '' ).trim();
+		reply = String( reply || '' );
+		if ( question ) {
+			this.markTurn( this.addMessage( 'user', question, false ), question );
+		}
+		if ( reply ) {
+			this.markTurn( this.addMessage( 'agent', reply, false, replyHtml || '' ), reply );
+		}
+		if ( this.input ) {
+			this.input.focus();
+		}
+	};
+
 	var primary = null;
 
 	/* The first widget on the page answers for the site; a second mount
@@ -1517,6 +1543,11 @@
 		open: function () {
 			if ( primary && ! primary.open ) {
 				primary.openPanel();
+			}
+		},
+		resume: function ( conversationId, question, reply, replyHtml ) {
+			if ( primary ) {
+				primary.resume( conversationId, question, reply, replyHtml );
 			}
 		},
 		widget: function () {

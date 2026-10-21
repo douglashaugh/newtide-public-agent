@@ -18,6 +18,7 @@ $npa_options = array(
 	'npa_test_snapshot',
 	'npa_schema_version',
 	'npa_settings_migration',
+	'npa_search_rewrite',
 );
 
 foreach ( $npa_options as $npa_option ) {
@@ -39,6 +40,11 @@ foreach ( $npa_tables as $npa_table ) {
 }
 
 delete_transient( 'npa_last_usage' );
+
+// Kept search answers (0.19.0). Published answers are the site owner's
+// content and stay, like posts.
+// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s", $wpdb->esc_like( '_transient_npa_search_' ) . '%', $wpdb->esc_like( '_transient_timeout_npa_search_' ) . '%' ) );
 
 // Remove the retention-purge cron event.
 $npa_purge = wp_next_scheduled( 'npa_purge_transcripts' );

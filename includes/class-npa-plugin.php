@@ -156,6 +156,13 @@ final class NPA_Plugin {
 	public $public;
 
 	/**
+	 * Agent-powered site search (0.19.0).
+	 *
+	 * @var NPA_Search
+	 */
+	public $search;
+
+	/**
 	 * Cached gateway client (mock by default; filterable).
 	 *
 	 * @var NPA_Gateway_Client|null
@@ -220,6 +227,9 @@ final class NPA_Plugin {
 		$this->public = new NPA_Public( $this );
 		$this->public->register();
 
+		$this->search = new NPA_Search( $this );
+		$this->search->register();
+
 		if ( is_admin() ) {
 			$this->admin = new NPA_Admin( $this );
 			$this->admin->register();
@@ -259,6 +269,7 @@ final class NPA_Plugin {
 		$this->register_diagnostics_tests();
 		$this->register_streaming_tests();
 		$this->register_feedback_tests();
+		$this->register_search_tests();
 
 		/**
 		 * Fires after the plugin has booted its core subsystems.
@@ -323,6 +334,7 @@ final class NPA_Plugin {
 
 		// Front-end surface.
 		require_once NPA_PLUGIN_DIR . 'public/class-npa-public.php';
+		require_once NPA_PLUGIN_DIR . 'includes/class-npa-search.php';
 
 		// Admin surface (only needed in the dashboard).
 		if ( is_admin() ) {
@@ -456,6 +468,14 @@ final class NPA_Plugin {
 			__( 'Site knowledge', 'newtide-public-agent' ),
 			function () {
 				return $this->mcp->status();
+			}
+		);
+
+		$this->service_status->register(
+			'search',
+			__( 'Agent search', 'newtide-public-agent' ),
+			function () {
+				return $this->search->status();
 			}
 		);
 
@@ -4458,6 +4478,312 @@ Second line." );
 				// Clean-up: every row this suite wrote, and nothing else.
 				foreach ( $used as $id ) {
 					$store->delete_turn( $id );
+				}
+
+				return $checks;
+			},
+			'user'
+		);
+	}
+
+	/**
+	 * Register the Search suite (0.19.0).
+	 *
+	 * @return void
+	 */
+	private function register_search_tests() {
+		$this->test_runner->register_suite(
+			'search',
+			__( 'Agent-powered search', 'newtide-public-agent' ),
+			__( 'Confirms a search reaches the agent as a search and comes back as an answer with source cards and follow-up questions; that the same question asked again is served from the kept answer and a published answer is served without the agent; that only this site’s links become sources; and that the matching pages, the search log and the saved-answer route all behave.', 'newtide-public-agent' ),
+			function () {
+				$checks = array();
+				$search = $this->search;
+				$store  = $this->store;
+				$used   = array();
+				$posts  = array();
+				$host   = $search->host();
+
+				// ── The question ──────────────────────────────────────────────
+				$checks[] = array(
+					'label' => __( 'A question is normalised for lookup: case, punctuation and spacing do not make a new question', 'newtide-public-agent' ),
+					'pass'  => 'whats the wti price' === NPA_Search::normalize( "  What's  the WTI price?! " )
+						&& NPA_Search::key( 'What is contango' ) === NPA_Search::key( 'what IS   contango?' )
+						&& NPA_Search::key( 'contango' ) !== NPA_Search::key( 'backwardation' )
+						&& '' === NPA_Search::clean_query( "<script>alert(1)</script>" ),
+				);
+
+				$preface = NPA_Search::preface( 'Where does Phoenix get gasoline?', 'example.test' );
+				$checks[] = array(
+					'label' => __( 'The agent is told it is answering a search on this site, and the visitor’s words come last', 'newtide-public-agent' ),
+					'pass'  => 0 === strpos( $preface, '[Site search on example.test:' )
+						&& false !== strpos( $preface, 'Related questions' )
+						&& false !== strpos( $preface, 'https://example.test/' )
+						&& "\n\nWhere does Phoenix get gasoline?" === substr( $preface, -34 ),
+				);
+
+				// ── The answer ────────────────────────────────────────────────
+				$reply = "Phoenix is supplied by two pipelines. See the [Phoenix rack market](https://example.test/supply/market/phoenix/) and [SFPP West](https://www.example.test/supply/pipeline/sfpp-west/) pages; EIA has the [national picture](https://www.eia.gov/petroleum/).\n\n- Kinder Morgan's SFPP carries most of it ([SFPP West](https://example.test/supply/pipeline/sfpp-west/#rates)).\n- Some arrives from El Paso.\n\n**Sources**\n- [Phoenix rack market](https://example.test/supply/market/phoenix/)\n- https://example.test/supply/terminal/T-123/\n\n### Related questions\n- What does Tucson pay for gasoline?\n- Which refineries feed SFPP West?\n- How much gasoline does Arizona use?\n- A fourth one that should be dropped?";
+				$parts = NPA_Search::extract( $reply, 'example.test' );
+				$urls  = array_column( $parts['sources'], 'url' );
+				$checks[] = array(
+					'label' => __( 'Only this site’s links become source cards, each page once; the Sources and Related questions sections are lifted out of the answer; three follow-ups are kept', 'newtide-public-agent' ),
+					'pass'  => array( 'https://example.test/supply/market/phoenix/', 'https://www.example.test/supply/pipeline/sfpp-west/', 'https://example.test/supply/terminal/T-123/' ) === $urls
+						&& 'Phoenix rack market' === $parts['sources'][0]['title']
+						&& 'T 123' === $parts['sources'][2]['title']
+						&& false === strpos( $parts['body'], 'Sources' ) && false === strpos( $parts['body'], 'Related questions' )
+						&& false !== strpos( $parts['body'], 'Some arrives from El Paso.' )
+						&& array( 'What does Tucson pay for gasoline?', 'Which refineries feed SFPP West?', 'How much gasoline does Arizona use?' ) === $parts['followups'],
+				);
+
+				$plain = NPA_Search::extract( "Just a sentence.\n\nAnd another.", 'example.test' );
+				$checks[] = array(
+					'label' => __( 'An answer without those sections is shown as written, with no sources and no follow-ups', 'newtide-public-agent' ),
+					'pass'  => "Just a sentence.\n\nAnd another." === $plain['body'] && array() === $plain['sources'] && array() === $plain['followups'],
+				);
+
+				$checks[] = array(
+					'label' => __( 'The plugin’s page serves a search request only when search is replaced, never a feed', 'newtide-public-agent' ),
+					'pass'  => NPA_Search::wants_template( true, false, true )
+						&& ! NPA_Search::wants_template( true, true, true )
+						&& ! NPA_Search::wants_template( false, false, true )
+						&& ! NPA_Search::wants_template( true, false, false ),
+				);
+
+				// ── Matching pages ────────────────────────────────────────────
+				$token   = 'zq' . substr( md5( (string) microtime( true ) ), 0, 10 );
+				$post_id = wp_insert_post(
+					array(
+						'post_type'    => 'post',
+						'post_status'  => 'publish',
+						'post_title'   => 'Search fixture ' . $token,
+						'post_content' => 'A page about ' . $token . ' and nothing else.',
+					)
+				);
+				$posts[] = (int) $post_id;
+				$found   = null;
+				foreach ( $search->matches( $token ) as $row ) {
+					if ( 'Search fixture ' . $token === $row['title'] ) {
+						$found = $row;
+					}
+				}
+				$checks[] = array(
+					'label' => __( 'The matching pages beside the answer come from WordPress search, with the page’s address and type', 'newtide-public-agent' ),
+					'pass'  => $found && get_permalink( $post_id ) === $found['url'] && 'Post' === $found['type'] && false !== strpos( $found['sub'], $token ),
+				);
+
+				// ── Through the proxy ─────────────────────────────────────────
+				$grant_admin = static function ( $caps ) {
+					$caps['manage_options'] = true;
+					return $caps;
+				};
+				add_filter( 'user_has_cap', $grant_admin, PHP_INT_MAX );
+				$ip_key = 'npa_rl_' . md5( isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : 'unknown' );
+				delete_transient( $ip_key );
+				delete_transient( 'npa_rl_' . md5( 'unknown' ) );
+
+				$spy = new class() extends NPA_Gateway_Client_Mock {
+					/** @var string */
+					public $seen = '';
+					public function send_message( string $agent_id, string $message, string $conversation_id, array $context, array $history = array() ): NPA_Gateway_Result {
+						$this->seen = $message;
+						$reply      = "The answer is forty-two, per [the answer page](" . home_url( '/answers/forty-two/' ) . ").\n\n### Related questions\n- Why forty-two?\n- Who asked?\n- What was the question?";
+						return new NPA_Gateway_Result( $reply, '' !== $conversation_id ? $conversation_id : 'mock-conv-search', 'stop', 10, 20, array( 'mock' => true ) );
+					}
+				};
+				$use_spy = static function () use ( $spy ) {
+					return $spy;
+				};
+				add_filter( 'npa_gateway_client', $use_spy );
+				$this->reset_gateway_client();
+				$server = rest_get_server();
+
+				$question = 'What is the answer ' . $token . '?';
+				$ask      = static function ( $server, $q, $turn, array $extra = array() ) {
+					$request = new WP_REST_Request( 'POST', '/npa/v1/search' );
+					$request->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+					$request->set_param( 'q', $q );
+					$request->set_param( 'turn_id', $turn );
+					foreach ( $extra as $k => $v ) {
+						$request->set_param( $k, $v );
+					}
+					return $server->dispatch( $request );
+				};
+
+				$fixture = array(
+					'search_enabled'       => true,
+					'search_replace'       => true,
+					'search_cache_hours'   => 6,
+					'search_log_queries'   => true,
+					'search_saved_answers' => true,
+					'diagnostics'          => true,
+					'streaming'            => false,
+					'store_transcripts'    => false,
+					'conversation_memory'  => true,
+				);
+				delete_transient( NPA_Search::TRANSIENT . NPA_Search::key( $question ) );
+
+				NPA_Settings::begin_test_override( $fixture );
+				$turn_a = NPA_Diagnostics::new_turn_id();
+				$used[] = $turn_a;
+				$res_a  = $ask( $server, $question, $turn_a );
+				$data_a = $res_a->get_data();
+				$seen_a = $spy->seen;
+				$ev_a   = $store->find_event( $turn_a, 'search' );
+				NPA_Settings::end_test_override();
+
+				$checks[] = array(
+					'label' => __( 'POST /search sends the question to the agent as a search and answers with the body, this site’s source cards, three follow-ups and a conversation to continue in chat', 'newtide-public-agent' ),
+					'pass'  => 200 === $res_a->get_status()
+						&& 0 === strpos( $seen_a, '[Site search on ' . $host ) && false !== strpos( $seen_a, "\n\n" . $question )
+						&& 'agent' === ( $data_a['source'] ?? '' ) && empty( $data_a['cached'] )
+						&& isset( $data_a['answer_html'] ) && false !== strpos( $data_a['answer_html'], 'forty-two' ) && false === strpos( $data_a['answer_html'], 'Related questions' )
+						&& isset( $data_a['sources'][0]['url'] ) && home_url( '/answers/forty-two/' ) === $data_a['sources'][0]['url'] && 'the answer page' === $data_a['sources'][0]['title']
+						&& array( 'Why forty-two?', 'Who asked?', 'What was the question?' ) === ( $data_a['followups'] ?? null )
+						&& '' !== (string) ( $data_a['conversation_id'] ?? '' ) && $turn_a === ( $data_a['turn_id'] ?? '' ),
+				);
+				$checks[] = array(
+					'label' => __( 'The search is logged as answered by the agent, with its words and how long the agent took', 'newtide-public-agent' ),
+					'pass'  => $ev_a && 'answer' === $ev_a['name'] && $question === $ev_a['detail'],
+				);
+
+				// Asked again: from the kept answer, with no call to the agent.
+				$spy->seen = '';
+				NPA_Settings::begin_test_override( $fixture );
+				$turn_b = NPA_Diagnostics::new_turn_id();
+				$used[] = $turn_b;
+				$res_b  = $ask( $server, '  what IS the answer ' . $token . '  ', $turn_b );
+				$data_b = $res_b->get_data();
+				$ev_b   = $store->find_event( $turn_b, 'search' );
+				NPA_Settings::end_test_override();
+				$checks[] = array(
+					'label' => __( 'The same question, spelt differently, is answered from the kept answer: no agent call, the same body and sources, logged as kept', 'newtide-public-agent' ),
+					'pass'  => 200 === $res_b->get_status() && '' === $spy->seen
+						&& 'cache' === ( $data_b['source'] ?? '' ) && ! empty( $data_b['cached'] ) && ! empty( $data_b['cached_at'] )
+						&& ( $data_a['answer_html'] ?? 'x' ) === ( $data_b['answer_html'] ?? 'y' )
+						&& ( $data_a['sources'] ?? 'x' ) === ( $data_b['sources'] ?? 'y' )
+						&& $ev_b && 'cached' === $ev_b['name'],
+				);
+
+				// An administrator asking again bypasses the kept answer.
+				NPA_Settings::begin_test_override( $fixture );
+				$turn_c = NPA_Diagnostics::new_turn_id();
+				$used[] = $turn_c;
+				$res_c  = $ask( $server, $question, $turn_c, array( 'refresh' => true ) );
+				$data_c = $res_c->get_data();
+				NPA_Settings::end_test_override();
+				$checks[] = array(
+					'label' => __( 'An administrator’s “Ask again” goes back to the agent', 'newtide-public-agent' ),
+					'pass'  => 200 === $res_c->get_status() && '' !== $spy->seen && 'agent' === ( $data_c['source'] ?? '' ),
+				);
+
+				// With no cache window every search goes to the agent.
+				$spy->seen = '';
+				NPA_Settings::begin_test_override( array_merge( $fixture, array( 'search_cache_hours' => 0 ) ) );
+				$turn_d = NPA_Diagnostics::new_turn_id();
+				$used[] = $turn_d;
+				$res_d  = $ask( $server, $question, $turn_d );
+				$data_d = $res_d->get_data();
+				NPA_Settings::end_test_override();
+				$checks[] = array(
+					'label' => __( 'With “Keep answers for” at 0 hours, every search asks the agent', 'newtide-public-agent' ),
+					'pass'  => 200 === $res_d->get_status() && '' !== $spy->seen && 'agent' === ( $data_d['source'] ?? '' ),
+				);
+
+				// Saved, then published: the page answers instead of the agent.
+				$save = new WP_REST_Request( 'POST', '/npa/v1/search/save' );
+				$save->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+				$save->set_param( 'q', $question );
+				NPA_Settings::begin_test_override( $fixture );
+				$saved   = $server->dispatch( $save );
+				$s_data  = $saved->get_data();
+				$post_id = isset( $s_data['id'] ) ? (int) $s_data['id'] : 0;
+				if ( $post_id > 0 ) {
+					$posts[] = $post_id;
+				}
+				$draft = $post_id > 0 ? get_post( $post_id ) : null;
+				$checks[] = array(
+					'label' => __( 'POST /search/save keeps the answer as a draft page of the Answers type, titled with the question, with its sources and Markdown attached', 'newtide-public-agent' ),
+					'pass'  => 200 === $saved->get_status() && $draft && NPA_Search::POST_TYPE === $draft->post_type && 'draft' === $draft->post_status
+						&& 0 === strpos( $draft->post_title, 'What is the answer' )
+						&& false !== strpos( $draft->post_content, 'forty-two' ) && false !== strpos( $draft->post_content, 'the answer page' )
+						&& NPA_Search::key( $question ) === get_post_meta( $post_id, NPA_Search::META_KEY, true )
+						&& false !== strpos( (string) get_post_meta( $post_id, NPA_Search::META_REPLY, true ), 'Related questions' ),
+				);
+
+				if ( $post_id > 0 ) {
+					wp_update_post(
+						array(
+							'ID'          => $post_id,
+							'post_status' => 'publish',
+						)
+					);
+				}
+				$spy->seen = '';
+				$turn_e    = NPA_Diagnostics::new_turn_id();
+				$res_e     = $ask( $server, 'WHAT is the answer ' . $token, $turn_e );
+				$data_e    = $res_e->get_data();
+				$ev_e      = $store->find_event( $turn_e, 'search' );
+				NPA_Settings::end_test_override();
+				$checks[] = array(
+					'label' => __( 'Once published, the page answers that question: no agent call, the page’s address in the reply, logged as published', 'newtide-public-agent' ),
+					'pass'  => 200 === $res_e->get_status() && '' === $spy->seen
+						&& 'published' === ( $data_e['source'] ?? '' ) && $post_id > 0 && get_permalink( $post_id ) === ( $data_e['url'] ?? '' )
+						&& false !== strpos( (string) ( $data_e['answer_html'] ?? '' ), 'forty-two' )
+						&& array( 'Why forty-two?', 'Who asked?', 'What was the question?' ) === ( $data_e['followups'] ?? null )
+						&& $ev_e && 'published' === $ev_e['name'],
+				);
+
+				// Refusals.
+				NPA_Settings::begin_test_override( array_merge( $fixture, array( 'search_enabled' => false ) ) );
+				$off = $ask( $server, $question, NPA_Diagnostics::new_turn_id() );
+				NPA_Settings::end_test_override();
+				$noauth = new WP_REST_Request( 'POST', '/npa/v1/search' );
+				$noauth->set_param( 'q', $question );
+				$denied = $server->dispatch( $noauth );
+				NPA_Settings::begin_test_override( $fixture );
+				$empty = $ask( $server, '   ', NPA_Diagnostics::new_turn_id() );
+				NPA_Settings::end_test_override();
+				remove_filter( 'user_has_cap', $grant_admin, PHP_INT_MAX );
+				$visitor_save = new WP_REST_Request( 'POST', '/npa/v1/search/save' );
+				$visitor_save->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+				$visitor_save->set_param( 'q', $question );
+				$not_admin = $server->dispatch( $visitor_save );
+				$checks[] = array(
+					'label' => __( 'With search off the route answers 404; a missing nonce 403; an empty question 400; and only an administrator can save an answer', 'newtide-public-agent' ),
+					'pass'  => 404 === $off->get_status() && 403 === $denied->get_status() && 400 === $empty->get_status() && 403 === $not_admin->get_status(),
+				);
+
+				// Summary and status.
+				$summary = $search->summary( 1 );
+				$mine    = 0;
+				foreach ( $summary['queries'] as $row ) {
+					if ( false !== strpos( $row['query'], $token ) ) {
+						$mine += (int) $row['count'];
+					}
+				}
+				$checks[] = array(
+					'label' => __( 'Service Status counts the searches by how they were answered and lists the most-asked questions', 'newtide-public-agent' ),
+					'pass'  => $summary['total'] >= 5 && $summary['by']['answer'] >= 3 && $summary['by']['cached'] >= 1 && $summary['by']['published'] >= 1
+						&& $mine >= 5 && is_array( $search->status() ) && isset( $search->status()['ok'] ),
+				);
+
+				// Clean-up: everything this suite wrote, and nothing else.
+				remove_filter( 'npa_gateway_client', $use_spy );
+				$this->reset_gateway_client();
+				delete_transient( $ip_key );
+				delete_transient( 'npa_rl_' . md5( 'unknown' ) );
+				delete_transient( NPA_Search::TRANSIENT . NPA_Search::key( $question ) );
+				foreach ( $used as $id ) {
+					$store->delete_turn( $id );
+				}
+				foreach ( array_merge( $used, array( $turn_e ) ) as $id ) {
+					$store->delete_events_for_turn( $id );
+				}
+				foreach ( $posts as $id ) {
+					if ( $id > 0 ) {
+						wp_delete_post( $id, true );
+					}
 				}
 
 				return $checks;

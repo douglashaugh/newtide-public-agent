@@ -1005,6 +1005,26 @@ class NPA_Store {
 	}
 
 	/**
+	 * Delete every event recorded against one turn.
+	 *
+	 * @param string $turn_id Turn id.
+	 * @return int Rows deleted.
+	 */
+	public function delete_events_for_turn( $turn_id ) {
+		global $wpdb;
+
+		$turn_id = substr( preg_replace( '/[^a-f0-9]/', '', (string) $turn_id ), 0, 32 );
+		if ( '' === $turn_id ) {
+			return 0;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$done = $wpdb->delete( $this->events_table_name(), array( 'turn_id' => $turn_id ), array( '%s' ) );
+
+		return false === $done ? 0 : (int) $done;
+	}
+
+	/**
 	 * Delete every event. The usage rows stay: they are the site's history.
 	 *
 	 * @return int Rows deleted.

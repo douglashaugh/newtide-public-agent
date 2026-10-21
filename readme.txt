@@ -4,7 +4,7 @@ Tags: agent, chat, ai, support, embed
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.18.0
+Stable tag: 0.19.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -19,8 +19,9 @@ It is a **thin client**. The Public Agent Gateway owns identity, safety, rate-li
 **Features**
 
 * Shortcode and Gutenberg block, with per-placement overrides (agent, greeting, label, position, accent).
+* Agent-powered site search: the search box becomes a question box. A direct answer with figures, source cards linking to the pages it drew on, three related questions, and the classic matching pages beside it. Replaces the theme's search results page, or place it anywhere with `[newtide_search]`. Answers are kept for a configurable window, and a good answer can be saved as a page.
 * Server-side REST proxy (`/wp-json/npa/v1/message`) — the credential never leaves your server.
-* Admin screen with tabs: Agent, Appearance, Behavior, Site knowledge, Additional Agents, Conversations, Publishing, Service Status, Tests.
+* Admin screen with tabs: Agent, Appearance, Behavior, Search, Site knowledge, Additional Agents, Conversations, Publishing, Service Status, Tests.
 * Durable usage history (metadata only — no message content), powering a status panel and a courtesy daily budget cap.
 * Accessible widget: keyboard-operable, focus management, screen-reader announcements, respects reduced motion.
 * Built to run fully against a deterministic mock, so it works before your gateway is live.
@@ -86,6 +87,9 @@ Storing transcripts means holding visitor-authored content, which may be persona
 = Can I use it before the gateway is ready? =
 Yes. Without a configured URL and credential the plugin runs against a deterministic mock, so you can build and preview the widget.
 
+= How does agent search work, and what does it cost? =
+A visitor's search goes to the agent as one message, prefaced with a brief that says it is a search and asks for a direct answer, findings with figures, links to this site's pages, and three related questions. The plugin turns the links into source cards and the related questions into follow-up chips, and lists the pages WordPress search finds beside the answer. The same question asked again within the "Keep answers for" window (six hours by default) is served from the kept answer without calling the agent, and a question an administrator has saved and published as an Answer page is served from that page. Each agent-answered search is one turn, under the same throttle and daily cap as the chat. Search terms are kept for 30 days in the diagnostic log (switch off under Search → Search terms) so Service Status can show what visitors ask most. The results page is never indexed by search engines; published Answer pages are.
+
 = Does the plugin prevent abuse or control cost? =
 Those are enforced by the gateway. The plugin offers an optional courtesy daily cap and a per-request throttle, but the authoritative controls live gateway-side.
 
@@ -100,6 +104,46 @@ Those are enforced by the gateway. The plugin offers an optional courtesy daily 
 7. The chat widget on the front end.
 
 == Changelog ==
+
+= 0.19.0 =
+**Search that answers.** The site's search box used to hand back a list of
+posts that happened to contain the words. Now the agent reads the question,
+and the visitor gets an answer: the direct answer first, the findings behind
+it with figures and dates, a chart when a series is involved, source cards
+linking to the pages on this site it drew on, and three related questions to
+ask next. The classic list of matching pages sits beside it, there at once and
+there to stay if the agent is slow or down.
+
+* **Replaces the theme's search results page** — every search box on the site
+  already sends visitors to `?s=`, and that page is now the agent's. Nothing
+  in the theme changes. Switch it off under Search → Site search and the
+  theme's page comes back; `[newtide_search]` places the same block on any
+  page either way. The theme's search runs as before until an agent is
+  connected, so a fresh install never answers a visitor with an error.
+* **Kept answers** — the same question, however spelt, asked again within six
+  hours (Search → Keep answers for; 0 asks every time) is answered from the
+  kept copy at once and costs nothing. Service Status counts them and can clear
+  them; administrators see an "Ask again" link on a kept answer.
+* **Published answers** — "Save as a page" under an answer creates a draft in
+  the new Answers content type, titled with the question, sources attached.
+  Once published, that question is answered from the page without the agent,
+  and the page is what search engines index; the results page itself is
+  noindex. A question asked often is a page worth publishing, and Service
+  Status → Search lists the most-asked.
+* **Continue in chat** — hands the question and answer to the chat widget on
+  the page, so the next question can build on it. Thumbs under the answer go
+  to Turn diagnostics like a chat reply's.
+* **The search log** — Service Status → Search: searches this week, how they
+  were answered (agent, kept, published, failed), typical answer time, and
+  what visitors asked. Search terms are kept 30 days (switch off under Search
+  → Search terms); counts are kept regardless.
+* **For developers** — `npa_search_matches` adds entries to the matching pages
+  (the energy plugin adds its explorer entities and glossary terms);
+  `npa_search_source_hosts` names other hosts whose links count as sources;
+  `npa_search_wrapper_class` and `npa_search_classes` add theme classes. The
+  agent's brief is shown on the Search tab.
+* A new test suite, Agent-powered search, covers the brief, the answer, the
+  cache, published answers, the routes and the log.
 
 = 0.18.0 =
 **The agent knows which page the visitor is on, and visitors can say whether
@@ -964,6 +1008,9 @@ Initial build (feature-complete against the mock gateway):
 * Embed mode (Connection mode = Embed): injects RisingTide's official agent-embed.js widget using a publishable pk_ key, honouring the enable / audience / per-page-exclusion gates. Floating (site-wide bubble) or inline (via the shortcode/block) placement. The existing Proxy mode (the plugin's own widget through a server-side gateway) remains the default.
 
 == Upgrade Notice ==
+
+= 0.19.0 =
+The site's search results page is now answered by the agent, with the classic matching pages beside the answer. Switch it off under NewTide Agent → Search → Site search to keep the theme's page.
 
 = 0.3.1 =
 Fixes a bug where the widget never appeared in Proxy mode even with the widget enabled and set to show on all pages.

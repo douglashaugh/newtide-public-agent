@@ -61,6 +61,14 @@ class NPA_Rest {
 	private $stream_to = null;
 
 	/**
+	 * The search this request is answering, while handle_message() runs in
+	 * search mode (see handle_search()); null for an ordinary chat message.
+	 *
+	 * @var array{query:string}|null
+	 */
+	private $search = null;
+
+	/**
 	 * Send the next streamed reply here instead of to the browser.
 	 *
 	 * For the test battery: a capture-mode NPA_Stream collects the frames and
@@ -98,6 +106,7 @@ class NPA_Rest {
 	 */
 	public function register_routes() {
 		$this->register_feedback_route();
+		$this->register_search_routes();
 
 		register_rest_route(
 			self::NS,
@@ -172,6 +181,218 @@ class NPA_Rest {
 					),
 				),
 			)
+		);
+	}
+
+	/**
+	 * The /search routes (0.19.0): a question from the site's search box, and
+	 * an administrator saving a good answer as a page.
+	 *
+	 * @return void
+	 */
+	private function register_search_routes() {
+		register_rest_route(
+			self::NS,
+			'/search',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'handle_search' ),
+				'permission_callback' => array( $this, 'check_permission' ),
+				'args'                => array(
+					'q'       => array(
+						'required'          => true,
+						'type'              => 'string',
+						'sanitize_callback' => 'sanitize_text_field',
+					),
+					'turn_id' => array(
+						'type'              => 'string',
+						'sanitize_callback' => 'sanitize_text_field',
+					),
+					'stream'  => array(
+						'type' => 'boolean',
+					),
+					'refresh' => array(
+						'type' => 'boolean',
+					),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/search/save',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'handle_search_save' ),
+				'permission_callback' => array( $this, 'check_admin_permission' ),
+				'args'                => array(
+					'q'         => array(
+						'required'          => true,
+						'type'              => 'string',
+						'sanitize_callback' => 'sanitize_text_field',
+					),
+					'reply'     => array(
+						'type' => 'string',
+					),
+					'sources'   => array(
+						'type' => 'array',
+					),
+					'followups' => array(
+						'type' => 'array',
+					),
+				),
+			)
+		);
+	}
+
+	/**
+	 * Permission callback for administrator-only routes: the nonce, and the
+	 * capability.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return true|WP_Error
+	 */
+	public function check_admin_permission( $request ) {
+		$nonce = $this->check_permission( $request );
+		if ( true !== $nonce ) {
+			return $nonce;
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return new WP_Error(
+				'npa_forbidden',
+				__( 'Only an administrator can do this.', 'newtide-public-agent' ),
+				array( 'status' => 403 )
+			);
+		}
+
+		return true;
+	}
+
+	/**
+	 * POST /search: answer a question from the site's search box.
+	 *
+	 * A published answer wins, then a kept one; otherwise the question goes
+	 * through handle_message() in search mode, which briefs the agent, lifts
+	 * the sources and follow-ups out of the reply, keeps it and logs it. The
+	 * same throttle, budget, diagnostics and feedback as a chat turn apply.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|null Null only after a captured stream.
+	 */
+	public function handle_search( $request ) {
+		$search = $this->plugin->search;
+
+		if ( ! $search->enabled() ) {
+			return $this->error_response( 'search_off', __( 'Agent search is not available on this site.', 'newtide-public-agent' ), 404 );
+		}
+
+		$query = NPA_Search::clean_query( (string) $request->get_param( 'q' ) );
+		if ( '' === $query ) {
+			return $this->error_response( 'empty_query', __( 'Please type a question.', 'newtide-public-agent' ), 400 );
+		}
+
+		if ( ! $this->throttle_ok() ) {
+			return $this->error_response( 'rate_limited', self::friendly_message( 'rate_limited' ), 429 );
+		}
+
+		$turn_id = (string) $request->get_param( 'turn_id' );
+		if ( ! NPA_Diagnostics::is_valid_turn_id( $turn_id ) ) {
+			$turn_id = NPA_Diagnostics::new_turn_id();
+		}
+
+		// A page the site owner published for this question answers it.
+		$published = $search->published_answer( $query );
+		if ( null !== $published ) {
+			$published['turn_id'] = $turn_id;
+			$search->record( $turn_id, 'published', 0, $query );
+			return new WP_REST_Response( $published, 200 );
+		}
+
+		/*
+		 * A kept answer, unless an administrator asked for a fresh one. The
+		 * kept payload carries the turn the agent answered, so a rating lands
+		 * on that turn.
+		 */
+		$refresh = $request->get_param( 'refresh' ) && current_user_can( 'manage_options' );
+		if ( ! $refresh ) {
+			$cached = $search->cache_get( $query );
+			if ( null !== $cached ) {
+				$search->record( $turn_id, 'cached', 0, $query );
+				return new WP_REST_Response( $cached, 200 );
+			}
+		}
+
+		$request->set_param( 'message', $query );
+		$request->set_param( 'turn_id', $turn_id );
+		$request->set_param( 'new_conversation', true );
+		$request->set_param( 'conversation_id', '' );
+		$request->set_param( 'agent_id', '' );
+		$request->set_param( 'agent_token', '' );
+		$request->set_param( 'previous_turn', null );
+		$request->set_param(
+			'context',
+			array(
+				'page_url'   => $search->results_url( $query ),
+				/* translators: %s: the search query. */
+				'page_title' => sprintf( __( 'Search: %s', 'newtide-public-agent' ), $query ),
+			)
+		);
+
+		$this->search = array( 'query' => $query );
+
+		try {
+			return $this->handle_message( $request );
+		} finally {
+			$this->search = null;
+		}
+	}
+
+	/**
+	 * POST /search/save: keep an answer as a draft page (administrators).
+	 *
+	 * The kept answer for the question is used when there is one, since it is
+	 * what the agent actually said; the posted reply is the fallback for an
+	 * answer the cache no longer holds.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response
+	 */
+	public function handle_search_save( $request ) {
+		$search = $this->plugin->search;
+
+		if ( ! $this->plugin->settings->get( 'search_saved_answers', true ) ) {
+			return $this->error_response( 'saving_off', __( 'Published answers are switched off on this site.', 'newtide-public-agent' ), 404 );
+		}
+
+		$query = NPA_Search::clean_query( (string) $request->get_param( 'q' ) );
+		if ( '' === $query ) {
+			return $this->error_response( 'empty_query', __( 'Please type a question.', 'newtide-public-agent' ), 400 );
+		}
+
+		$cached    = $search->cache_get( $query );
+		$reply     = null !== $cached ? (string) $cached['reply'] : (string) $request->get_param( 'reply' );
+		$sources   = null !== $cached ? (array) $cached['sources'] : array();
+		$followups = null !== $cached ? (array) $cached['followups'] : array();
+
+		// Control characters out; the Markdown is rendered through NPA_Markdown when shown.
+		$reply = trim( (string) preg_replace( '/[^\P{C}\n\t]/u', '', $reply ) );
+		if ( '' === $reply ) {
+			return $this->error_response( 'nothing_to_save', __( 'There is no answer to save for that question.', 'newtide-public-agent' ), 400 );
+		}
+
+		$id = $search->save_answer( $query, $reply, $sources, $followups );
+		if ( 0 === $id ) {
+			return $this->error_response( 'save_failed', __( 'The answer could not be saved.', 'newtide-public-agent' ), 500 );
+		}
+
+		return new WP_REST_Response(
+			array(
+				'id'       => $id,
+				'status'   => 'draft',
+				'edit_url' => (string) get_edit_post_link( $id, 'raw' ),
+			),
+			200
 		);
 	}
 
@@ -490,6 +711,18 @@ class NPA_Rest {
 		// The page the visitor is on, and anything the page handed over, go
 		// ahead of their words (0.18.0). Transcripts keep the words alone.
 		$sent     = NPA_Context::with( $context, $message, (bool) $this->plugin->settings->get( 'page_context', true ) );
+
+		/*
+		 * A search (0.19.0) is a fresh question with its own brief: the agent
+		 * is told it is answering the site's search box and how, and no
+		 * earlier conversation travels with it. The exchange is still kept,
+		 * so "Continue in chat" can pick it up.
+		 */
+		if ( null !== $this->search ) {
+			$sent    = NPA_Search::preface( $message, $this->plugin->search->host() );
+			$history = array();
+		}
+
 		$outbound = ( $remember && ! $native ) ? NPA_Conversation::compose( $history, $sent ) : $sent;
 		$send_history = $native ? $history : array();
 		// Mock-served calls are flagged so their ~0 ms timings stay out of the
@@ -623,6 +856,11 @@ class NPA_Rest {
 				'turn_id'         => $turn_id,
 			);
 
+			// A search answer is taken apart, kept and logged (0.19.0).
+			if ( null !== $this->search ) {
+				$payload = $this->plugin->search->finish( $payload, $result->reply_text, $this->search['query'], $latency );
+			}
+
 			if ( null !== $stream ) {
 				$stream->send( 'done', $payload );
 				$stream->close();
@@ -673,6 +911,10 @@ class NPA_Rest {
 				 * inline only to someone who could read it in the admin anyway.
 				 */
 			self::remember_error( $e->get_error_code(), $e->getMessage(), $e->get_http_status() );
+
+			if ( null !== $this->search ) {
+				$this->plugin->search->record( $turn_id, 'error', $latency, $this->search['query'] );
+			}
 
 			$http     = ( 429 === $e->get_http_status() ) ? 429 : 502;
 			$response = $this->error_response( $e->get_error_code(), self::friendly_message( $e->get_error_code() ), $http );

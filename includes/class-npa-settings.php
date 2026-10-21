@@ -225,6 +225,15 @@ class NPA_Settings {
 			// Answer feedback (0.18.0): thumbs up or down under each reply.
 			'feedback'                  => true,
 			'store_transcripts'         => false,
+			// Agent-powered site search (0.19.0).
+			'search_enabled'            => true,  // Answer searches with the agent.
+			'search_replace'            => true,  // Serve the plugin's page for ?s= searches.
+			'search_matches'            => true,  // List classic matching pages beside the answer.
+			'search_saved_answers'      => true,  // The Answers post type and the "Save as a page" button.
+			'search_log_queries'        => true,  // Keep search terms in the search log.
+			'search_cache_hours'        => 6,     // Keep an answer this long; 0 = ask every time.
+			'search_heading'            => __( 'Search', 'newtide-public-agent' ),
+			'search_placeholder'        => __( 'Ask a question or search the site', 'newtide-public-agent' ),
 			// Reconstructs multi-turn context because the agent API is single-turn.
 			// On by default: a chat that cannot follow up is the worse failure.
 			// Turn off once the platform supports conversation continuity.
@@ -354,6 +363,11 @@ class NPA_Settings {
 		$clean['feedback']          = $has( 'feedback' ) ? ! empty( $input['feedback'] ) : (bool) $existing['feedback'];
 		$clean['store_transcripts'] = $has( 'store_transcripts' ) ? ! empty( $input['store_transcripts'] ) : (bool) $existing['store_transcripts'];
 		$clean['conversation_memory'] = $has( 'conversation_memory' ) ? ! empty( $input['conversation_memory'] ) : (bool) $existing['conversation_memory'];
+		$clean['search_enabled']      = $has( 'search_enabled' ) ? ! empty( $input['search_enabled'] ) : (bool) $existing['search_enabled'];
+		$clean['search_replace']      = $has( 'search_replace' ) ? ! empty( $input['search_replace'] ) : (bool) $existing['search_replace'];
+		$clean['search_matches']      = $has( 'search_matches' ) ? ! empty( $input['search_matches'] ) : (bool) $existing['search_matches'];
+		$clean['search_saved_answers'] = $has( 'search_saved_answers' ) ? ! empty( $input['search_saved_answers'] ) : (bool) $existing['search_saved_answers'];
+		$clean['search_log_queries']  = $has( 'search_log_queries' ) ? ! empty( $input['search_log_queries'] ) : (bool) $existing['search_log_queries'];
 
 		// Text / URL.
 		$clean['agent_id']          = $has( 'agent_id' ) ? sanitize_text_field( $input['agent_id'] ) : $existing['agent_id'];
@@ -365,6 +379,12 @@ class NPA_Settings {
 		$clean['error_message']     = $has( 'error_message' ) ? sanitize_text_field( $input['error_message'] ) : $existing['error_message'];
 		$clean['public_key']        = $has( 'public_key' ) ? sanitize_text_field( $input['public_key'] ) : $existing['public_key'];
 		$clean['platform_url']      = $has( 'platform_url' ) ? esc_url_raw( trim( (string) $input['platform_url'] ) ) : $existing['platform_url'];
+		$clean['search_heading']     = $has( 'search_heading' ) ? sanitize_text_field( $input['search_heading'] ) : $existing['search_heading'];
+		$clean['search_placeholder'] = $has( 'search_placeholder' ) ? sanitize_text_field( $input['search_placeholder'] ) : $existing['search_placeholder'];
+
+		// Search cache window: 0 (ask every time) to a week.
+		$cache_hours                 = $has( 'search_cache_hours' ) ? absint( $input['search_cache_hours'] ) : (int) $existing['search_cache_hours'];
+		$clean['search_cache_hours'] = min( NPA_Search::MAX_CACHE_HOURS, $cache_hours );
 
 		/*
 		 * Conversation starters (0.16.0; "suggested prompts" before). Stored as
