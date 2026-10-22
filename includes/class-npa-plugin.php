@@ -4572,6 +4572,19 @@ Second line." );
 					'pass'  => $found && get_permalink( $post_id ) === $found['url'] && 'Post' === $found['type'] && false !== strpos( $found['sub'], $token ),
 				);
 
+				$asked = null;
+				foreach ( $search->matches( 'Where does ' . $token . ' get its gasoline?' ) as $row ) {
+					if ( 'Search fixture ' . $token === $row['title'] ) {
+						$asked = $row;
+					}
+				}
+				$checks[] = array(
+					'label' => __( 'A question no single page answers word for word still lists the pages that share its telling words', 'newtide-public-agent' ),
+					'pass'  => $asked
+						&& array( $token, 'gasoline' ) === NPA_Search::significant_words( 'Where does ' . $token . ' get its gasoline?' )
+						&& array( 'inventories', 'crude' ) === NPA_Search::significant_words( 'How have US crude inventories changed over the last few months?' ),
+				);
+
 				// ── Through the proxy ─────────────────────────────────────────
 				$grant_admin = static function ( $caps ) {
 					$caps['manage_options'] = true;

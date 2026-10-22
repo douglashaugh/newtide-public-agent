@@ -73,6 +73,25 @@ final class NPA_Search {
 	/** Most matching pages listed beside the answer. */
 	const MAX_MATCHES = 8;
 
+	/** Fewer strict matches than this, and the telling words are tried one by one. */
+	const RELAXED_BELOW = 3;
+
+	/** At most this many telling words are searched on their own. */
+	const MAX_WORDS = 4;
+
+	/**
+	 * Words a question is built from, on top of WordPress's search stopwords.
+	 * None of them picks out a page; all of them appear in most pages.
+	 */
+	const QUESTION_WORDS = array(
+		'does', 'did', 'which', 'why', 'can', 'could', 'should', 'would', 'get', 'gets', 'its', 'have', 'has', 'had', 'been',
+		'over', 'last', 'few', 'many', 'much', 'there', 'their', 'they', 'them', 'than', 'then', 'into', 'between', 'and', 'not',
+		'but', 'all', 'any', 'our', 'your', 'you', 'one', 'out', 'off', 'per', 'most', 'more', 'less', 'like', 'just', 'now',
+		'new', 'use', 'used', 'using', 'make', 'makes', 'versus', 'changed', 'change', 'changes', 'happen', 'happened', 'mean',
+		'means', 'tell', 'show', 'explain', 'give', 'recent', 'recently', 'currently', 'current', 'today', 'year', 'years',
+		'month', 'months', 'week', 'weeks', 'day', 'days', 'ago', 'long', 'often', 'far', 'well', 'still', 'also', 'some',
+	);
+
 	/** Longest cache window, hours (a week). */
 	const MAX_CACHE_HOURS = 168;
 
@@ -427,11 +446,18 @@ final class NPA_Search {
 	 * `npa_search_matches` (the energy plugin adds its explorer entities and
 	 * glossary terms there).
 	 *
+	 * WordPress search wants every word of the query in one page, which a
+	 * question rarely satisfies: "Where does Phoenix get its gasoline" found
+	 * nothing, while "Phoenix" and "gasoline" each find pages. So when the
+	 * strict search comes back thin, the question's telling words are searched
+	 * one by one and the pages that share more of them come first.
+	 *
 	 * @param string $query Question.
-	 * @return array<int,array{title:string,url:string,type:string,sub:string}>
+	 * @return array<int,array{title:string,url:string,type:string,sub:string,date:string}>
 	 */
 	public function matches( $query ) {
 		$query = self::clean_query( $query );
+		$words = self::significant_words( $query );
 		$out   = array();
 
 		if ( mb_strlen( $query ) >= 2 ) {
@@ -442,28 +468,35 @@ final class NPA_Search {
 				),
 				'names'
 			);
-
-			$posts = new WP_Query(
-				array(
-					's'                   => $query,
-					'post_type'           => array_values( $types ),
-					'post_status'         => 'publish',
-					'posts_per_page'      => self::MAX_MATCHES,
-					'no_found_rows'       => true,
-					'ignore_sticky_posts' => true,
-				)
+			$args  = array(
+				'post_type'           => array_values( $types ),
+				'post_status'         => 'publish',
+				'posts_per_page'      => self::MAX_MATCHES,
+				'no_found_rows'       => true,
+				'ignore_sticky_posts' => true,
 			);
 
-			foreach ( $posts->posts as $post ) {
-				$type  = get_post_type_object( $post->post_type );
-				$text  = '' !== trim( (string) $post->post_excerpt ) ? $post->post_excerpt : $post->post_content;
-				$out[] = array(
-					'title' => get_the_title( $post ),
-					'url'   => (string) get_permalink( $post ),
-					'type'  => $type ? (string) $type->labels->singular_name : (string) $post->post_type,
-					'sub'   => wp_trim_words( wp_strip_all_tags( strip_shortcodes( (string) $text ) ), 22, '…' ),
-					'date'  => get_the_date( '', $post ),
-				);
+			// Every word, as WordPress search always worked. These stay first.
+			$rows = array();
+			foreach ( ( new WP_Query( array( 's' => $query ) + $args ) )->posts as $post ) {
+				$rows[ $post->ID ] = array( 'post' => $post, 'hits' => PHP_INT_MAX );
+			}
+
+			if ( count( $rows ) < self::RELAXED_BELOW && count( $words ) > 1 ) {
+				foreach ( $words as $word ) {
+					foreach ( ( new WP_Query( array( 's' => $word ) + $args ) )->posts as $post ) {
+						if ( ! isset( $rows[ $post->ID ] ) ) {
+							$rows[ $post->ID ] = array( 'post' => $post, 'hits' => 1 );
+						} elseif ( PHP_INT_MAX !== $rows[ $post->ID ]['hits'] ) {
+							$rows[ $post->ID ]['hits']++;
+						}
+					}
+				}
+				uasort( $rows, static fn( $a, $b ) => $b['hits'] <=> $a['hits'] );
+			}
+
+			foreach ( array_slice( $rows, 0, self::MAX_MATCHES ) as $row ) {
+				$out[] = $this->match_row( $row['post'] );
 			}
 		}
 
@@ -473,10 +506,12 @@ final class NPA_Search {
 		 * Another plugin can add its own entries (an entity directory, a
 		 * glossary) or reorder them. Each entry: title, url, type, sub.
 		 *
-		 * @param array  $out   Matches so far.
-		 * @param string $query The question.
+		 * @param array    $out   Matches so far.
+		 * @param string   $query The question.
+		 * @param string[] $words The question's telling words, longest first,
+		 *                        for a directory that matches names a word at a time.
 		 */
-		$out = apply_filters( 'npa_search_matches', $out, $query );
+		$out = apply_filters( 'npa_search_matches', $out, $query, $words );
 
 		$clean = array();
 		$seen  = array();
@@ -499,6 +534,50 @@ final class NPA_Search {
 		}
 
 		return array_slice( $clean, 0, self::MAX_MATCHES + 4 );
+	}
+
+	/**
+	 * One matching page as the block lists it.
+	 *
+	 * @param WP_Post $post Post.
+	 * @return array{title:string,url:string,type:string,sub:string,date:string}
+	 */
+	private function match_row( $post ) {
+		$type = get_post_type_object( $post->post_type );
+		$text = '' !== trim( (string) $post->post_excerpt ) ? $post->post_excerpt : $post->post_content;
+
+		return array(
+			'title' => get_the_title( $post ),
+			'url'   => (string) get_permalink( $post ),
+			'type'  => $type ? (string) $type->labels->singular_name : (string) $post->post_type,
+			'sub'   => wp_trim_words( wp_strip_all_tags( strip_shortcodes( (string) $text ) ), 22, '…' ),
+			'date'  => get_the_date( '', $post ),
+		);
+	}
+
+	/**
+	 * The words of a question that carry it: lower case, three characters or
+	 * more, with WordPress's search stopwords and the words a question is
+	 * built from taken out. Longest first, at most MAX_WORDS, so a long
+	 * question costs few queries. "Where does Phoenix get its gasoline?"
+	 * gives [gasoline, phoenix].
+	 *
+	 * @param string $query Question.
+	 * @return string[]
+	 */
+	public static function significant_words( $query ) {
+		// WordPress's own list, in the site's language, through the same filter WP_Query uses.
+		$stop = array_map( 'trim', explode( ',', _x( 'about,an,are,as,at,be,by,com,for,from,how,in,is,it,of,on,or,that,the,this,to,was,what,when,where,who,will,with,www', 'Comma-separated list of search stopwords in your language' ) ) );
+		$stop = array_merge( (array) apply_filters( 'wp_search_stopwords', $stop ), self::QUESTION_WORDS );
+		$keep = array();
+		foreach ( preg_split( '/[^\p{L}\p{N}]+/u', mb_strtolower( (string) $query ) ) ?: array() as $word ) {
+			if ( mb_strlen( $word ) >= 3 && ! in_array( $word, $stop, true ) && ! in_array( $word, $keep, true ) ) {
+				$keep[] = $word;
+			}
+		}
+		usort( $keep, static fn( $a, $b ) => mb_strlen( $b ) <=> mb_strlen( $a ) );
+
+		return array_slice( $keep, 0, self::MAX_WORDS );
 	}
 
 	// ── The question and the answer ─────────────────────────────────────────

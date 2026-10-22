@@ -4,7 +4,7 @@ Tags: agent, chat, ai, support, embed
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.19.0
+Stable tag: 0.19.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -104,6 +104,16 @@ Those are enforced by the gateway. The plugin offers an optional courtesy daily 
 7. The chat widget on the front end.
 
 == Changelog ==
+
+= 0.19.1 =
+**Matching pages for questions.** WordPress search wants every word of the
+query in one page, and a question rarely obliges: "Where does Phoenix get its
+gasoline" listed nothing beside the answer, while "Phoenix" and "gasoline"
+each find pages. When the strict search comes back with fewer than three
+pages, the question's telling words are now searched one by one and the
+pages that share more of them come first. Plugins listening on
+`npa_search_matches` receive those words as a third argument, so a directory
+can match names a word at a time too.
 
 = 0.19.0 =
 **Search that answers.** The site's search box used to hand back a list of
@@ -1008,6 +1018,9 @@ Initial build (feature-complete against the mock gateway):
 * Embed mode (Connection mode = Embed): injects RisingTide's official agent-embed.js widget using a publishable pk_ key, honouring the enable / audience / per-page-exclusion gates. Floating (site-wide bubble) or inline (via the shortcode/block) placement. The existing Proxy mode (the plugin's own widget through a server-side gateway) remains the default.
 
 == Upgrade Notice ==
+
+= 0.19.1 =
+The matching pages beside a search answer now appear for question-form searches, not only for keywords.
 
 = 0.19.0 =
 The site's search results page is now answered by the agent, with the classic matching pages beside the answer. Switch it off under NewTide Agent → Search → Site search to keep the theme's page.
