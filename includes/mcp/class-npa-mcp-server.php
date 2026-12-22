@@ -622,6 +622,25 @@ class NPA_MCP_Server {
 	// ── Service Status ──────────────────────────────────────────────────────
 
 	/**
+	 * Whether an agent has reached this server in the last 30 days, even if it
+	 * only connected and listed the tools (0.19.3). Read from the diagnostic
+	 * events, so with turn diagnostics off only page reads are known.
+	 *
+	 * @return bool
+	 */
+	public function has_connected() {
+		$since = date( 'Y-m-d H:i:s', (int) current_time( 'timestamp' ) - 30 * DAY_IN_SECONDS ); // phpcs:ignore WordPress.DateTime.CurrentTimeTimestamp.Requested,WordPress.DateTime.RestrictedFunctions.date_date -- local time, like the store.
+
+		foreach ( $this->plugin->store->events_since( 'mcp', $since ) as $event ) {
+			if ( (int) $event['status'] < 400 ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * Status report for the Service Status tab.
 	 *
 	 * Framed around the agent rather than the subsystem: an admin does not need
@@ -642,6 +661,17 @@ class NPA_MCP_Server {
 		$ok         = $today['ok'];
 		$err        = $today['err'];
 		$tool_count = count( $this->tools->names() );
+
+		if ( 0 === $today['last'] && $this->has_connected() ) {
+			return array(
+				'ok'      => true,
+				'message' => sprintf(
+					/* translators: %d: number of tools. */
+					__( 'Connected — an agent has found the %d tools but has not read a page yet. Ask it something only this site’s pages would answer.', 'newtide-public-agent' ),
+					$tool_count
+				),
+			);
+		}
 
 		if ( 0 === $today['last'] ) {
 			return array(

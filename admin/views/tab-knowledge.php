@@ -34,6 +34,8 @@ $npa_rotated = isset( $_GET['npa_rotated'] ) ? sanitize_key( wp_unslash( $_GET['
 
 <?php if ( ! $npa_enabled ) : ?>
 	<div class="notice notice-warning inline"><p><strong><?php esc_html_e( 'Site knowledge is off.', 'newtide-public-agent' ); ?></strong> <?php esc_html_e( 'Your agent cannot read this site’s pages, so it answers without them. Requests are refused with a “switched off” error until you turn it back on.', 'newtide-public-agent' ); ?></p></div>
+<?php elseif ( 0 === $npa_today['last'] && $npa_plugin->mcp->has_connected() ) : ?>
+	<div class="notice notice-info inline"><p><strong><?php esc_html_e( 'An agent has connected.', 'newtide-public-agent' ); ?></strong> <?php esc_html_e( 'It has found the tools but has not read a page yet. Ask it something only this site’s pages would answer.', 'newtide-public-agent' ); ?></p></div>
 <?php elseif ( 0 === $npa_today['last'] ) : ?>
 	<div class="notice notice-info inline"><p><strong><?php esc_html_e( 'No agent has connected yet.', 'newtide-public-agent' ); ?></strong> <?php esc_html_e( 'Everything on this side is ready. Send the connection details and the guide to whoever sets up your agent; this page will show its calls once it starts reading.', 'newtide-public-agent' ); ?></p></div>
 <?php endif; ?>

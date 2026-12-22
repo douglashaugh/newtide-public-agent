@@ -86,6 +86,18 @@ $npa_s_secs = static function ( $ms ) {
 	</p>
 <?php endif; ?>
 
+<?php if ( $npa_s['by']['crawler'] > 0 ) : ?>
+	<p class="description">
+		<?php
+		printf(
+			/* translators: %d: searches by crawlers. */
+			esc_html( _n( '%d search by a crawler was not sent to the agent, and is not counted above.', '%d searches by crawlers were not sent to the agent, and are not counted above.', (int) $npa_s['by']['crawler'], 'newtide-public-agent' ) ),
+			(int) $npa_s['by']['crawler']
+		);
+		?>
+	</p>
+<?php endif; ?>
+
 <?php if ( ! empty( $npa_s['queries'] ) ) : ?>
 	<h4><?php esc_html_e( 'What visitors searched for', 'newtide-public-agent' ); ?></h4>
 	<table class="widefat striped npa-status">

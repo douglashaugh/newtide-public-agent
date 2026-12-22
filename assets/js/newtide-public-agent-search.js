@@ -33,6 +33,23 @@
 	var THUMB_DOWN_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false" style="transform:scale(-1)"><path fill="currentColor" d="' + THUMB_PATH + '"/></svg>';
 	var CHAT_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" focusable="false"><path fill="currentColor" d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2Zm0 14H5.2L4 17.2V4h16v12Z"/></svg>';
 
+	/* Whether the visitor is on the way to another page. A request cut off by
+	   that is not a failure. A link that only opens an app or a download also
+	   fires beforeunload, so on its own that counts for ten seconds. */
+	var leaving = false;
+	window.addEventListener( 'beforeunload', function () {
+		leaving = true;
+		window.setTimeout( function () {
+			leaving = false;
+		}, 10000 );
+	} );
+	window.addEventListener( 'pagehide', function () {
+		leaving = true;
+	} );
+	window.addEventListener( 'pageshow', function () {
+		leaving = false;
+	} );
+
 	/* A turn id: 16 hex characters, the shape the server accepts. */
 	function newTurnId() {
 		var bytes = new Uint8Array( 8 );
@@ -198,6 +215,9 @@
 			if ( err && 'AbortError' === err.name ) {
 				failure = { kind: 'timeout', status: 0 };
 			}
+			if ( leaving ) {
+				failure = { kind: 'left', status: 0 };
+			}
 			self.report( turnId, failure.kind, failure.status, Date.now() - started );
 			self.fail( t( 'error', 'The search could not be answered right now.' ), turnId );
 		} );
@@ -337,7 +357,7 @@
 				if ( ! q ) {
 					return;
 				}
-				var chip = el( 'a', 'newtide-search__chip', { href: self.urlFor( q ) } );
+				var chip = el( 'a', 'newtide-search__chip', { href: self.urlFor( q ), rel: 'nofollow' } );
 				chip.textContent = q;
 				chips.appendChild( chip );
 			} );

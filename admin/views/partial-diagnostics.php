@@ -219,7 +219,10 @@ $npa_secs = static function ( $ms ) {
 			foreach ( $npa_turn['mcp'] as $npa_call ) {
 				$npa_mcp_ms += (int) $npa_call['latency_ms'];
 			}
-			if ( (int) $npa_turn['client_status'] >= 400 ) {
+			if ( 'left' === $npa_class['code'] ) {
+				/* translators: %s: seconds. */
+				$npa_client = sprintf( __( 'Left after %s', 'newtide-public-agent' ), $npa_secs( $npa_turn['client_ms'] ) );
+			} elseif ( (int) $npa_turn['client_status'] >= 400 ) {
 				/* translators: 1: HTTP status, 2: seconds. */
 				$npa_client = sprintf( __( 'HTTP %1$d after %2$s', 'newtide-public-agent' ), (int) $npa_turn['client_status'], $npa_secs( $npa_turn['client_ms'] ) );
 			} elseif ( 0 === (int) $npa_turn['client_status'] && (int) $npa_turn['client_ms'] > 0 ) {

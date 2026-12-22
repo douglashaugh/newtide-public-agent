@@ -51,7 +51,23 @@ class NPA_Diagnostics {
 	 *
 	 * @var string[]
 	 */
-	const CLIENT_KINDS = array( 'network', 'timeout', 'http', 'parse' );
+	const CLIENT_KINDS = array( 'network', 'timeout', 'http', 'parse', 'left' );
+
+	/**
+	 * What a turn's client_status holds when the visitor left before the reply
+	 * (0.19.3). 499 is the usual code for a client closing the request.
+	 *
+	 * @var int
+	 */
+	const LEFT_STATUS = 499;
+
+	/**
+	 * A browser that stops waiting sooner than this, milliseconds, with no
+	 * status, left: no host or CDN times out that fast.
+	 *
+	 * @var int
+	 */
+	const LEFT_MS = 2000;
 
 	/**
 	 * A reply slower than this is reported as slow, milliseconds.
@@ -453,6 +469,10 @@ class NPA_Diagnostics {
 			return '';
 		}
 
+		if ( ! $ok && 'left' === $kind ) {
+			$status = self::LEFT_STATUS;
+		}
+
 		$row = $this->plugin->store->find_by_turn( $turn_id );
 
 		// Only ever annotate a recent turn, and only once per field.
@@ -702,6 +722,11 @@ class NPA_Diagnostics {
 			);
 		}
 
+		// The visitor went elsewhere, or a crawler stopped waiting. Nothing failed.
+		if ( self::LEFT_STATUS === $client || ( 0 === $client && (int) $row['client_ms'] > 0 && (int) $row['client_ms'] < self::LEFT_MS ) ) {
+			return self::verdict( 'left', '', true, __( 'Answered, but the visitor had already left', 'newtide-public-agent' ) );
+		}
+
 		// The server answered. Did the browser get it?
 		if ( $client >= 400 || ( 0 === $client && (int) $row['client_ms'] > 0 ) ) {
 			return self::verdict( 'host_cut', 'host', false, __( 'The agent answered, but the visitor never got it — the host or CDN closed the connection first', 'newtide-public-agent' ) );
@@ -813,7 +838,7 @@ class NPA_Diagnostics {
 		 * never recorded the message.
 		 */
 		foreach ( $this->plugin->store->events_since( 'client', $since ) as $event ) {
-			if ( isset( $known[ $event['turn_id'] ] ) ) {
+			if ( isset( $known[ $event['turn_id'] ] ) || 'left' === $event['name'] ) {
 				continue;
 			}
 
@@ -915,7 +940,7 @@ class NPA_Diagnostics {
 		// Browser reports for turns the server has no row for.
 		$orphans = 0;
 		foreach ( $client as $event ) {
-			if ( ! isset( $known[ $event['turn_id'] ] ) ) {
+			if ( ! isset( $known[ $event['turn_id'] ] ) && 'left' !== $event['name'] ) {
 				++$orphans;
 			}
 		}

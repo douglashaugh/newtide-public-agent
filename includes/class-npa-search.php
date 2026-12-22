@@ -115,7 +115,7 @@ final class NPA_Search {
 	const SHORTCODE_PARAM = 'q';
 
 	/** Event names written to the search log. */
-	const EVENTS = array( 'answer', 'cached', 'published', 'error' );
+	const EVENTS = array( 'answer', 'cached', 'published', 'error', 'crawler' );
 
 	/**
 	 * Plugin.
@@ -671,12 +671,13 @@ final class NPA_Search {
 		$host = '' !== (string) $host ? (string) $host : 'this site';
 
 		return '[Site search on ' . $host . ': the visitor typed the text below into the site\'s search box, not a chat. '
-			. 'Answer like a search results page. Start with a direct answer in one or two sentences. '
+			. 'Answer like a search results page. Write only the answer: do not say that you are searching or which pages you are checking. '
+			. 'Start with a direct answer in one or two sentences. '
 			. 'Then give the key findings, with figures and their dates. Add a chart only when a series of values is involved. '
 			. 'Link each page of this site you draw on as a Markdown link to its full address (https://' . $host . '/...); '
 			. 'these become source cards, so link the specific page rather than the home page. '
 			. 'Do not link other sites unless they are the original source of a figure. '
-			. 'Finish with the heading "Related questions" followed by exactly ' . self::MAX_FOLLOWUPS . ' short follow-up questions as a bulleted list. '
+			. 'Finish with the heading "Related questions" followed by exactly ' . self::MAX_FOLLOWUPS . ' short follow-up questions as a bulleted list, and nothing after them. '
 			. 'Keep the whole answer under 300 words. '
 			. 'If this site has nothing on the subject, say so in one sentence and name the closest thing it does cover.]'
 			. "\n\n" . (string) $query;
@@ -700,8 +701,32 @@ final class NPA_Search {
 		$sources   = array();
 		$allowed   = array_filter( array_unique( array_merge( array( (string) $host ), $hosts ) ), 'strlen' );
 
-		// Up to two trailing sections, either order.
-		for ( $i = 0; $i < 2; $i++ ) {
+		$kept = '';
+
+		// Up to two trailing sections, either order, and a one-line "Source: …".
+		for ( $i = 0; $i < 3; $i++ ) {
+			/*
+			 * Some models close with the source on one line, after the related
+			 * questions, which hid them (0.19.3). Links to this site become
+			 * cards; a line naming anything else goes back under the answer.
+			 */
+			if ( '' === $kept && preg_match( '/^(.*\S)\s*\n\s*([*_]{0,2}(?:sources?|references?)[*_]{0,2}\s*:[^\n]*\S)$/isu', $body, $m ) ) {
+				$links = self::links_in( $m[2] );
+				$ours  = array_filter(
+					$links,
+					static function ( $link ) use ( $allowed ) {
+						return in_array( self::bare_host( $link['url'] ), $allowed, true );
+					}
+				);
+				$body  = $m[1];
+				if ( $links && count( $ours ) === count( $links ) ) {
+					$sources = array_merge( $sources, $links );
+				} else {
+					$kept = $m[2];
+				}
+				continue;
+			}
+
 			$cut = self::strip_tail_section( $body, 'related questions?|follow[- ]?up questions?|you might also ask|people also ask' );
 			if ( null !== $cut ) {
 				$body = $cut['body'];
@@ -727,6 +752,10 @@ final class NPA_Search {
 			}
 
 			break;
+		}
+
+		if ( '' !== $kept ) {
+			$body = rtrim( $body ) . "\n\n" . $kept;
 		}
 
 		// Links in the body come first: they are the ones the answer leans on.
@@ -758,6 +787,27 @@ final class NPA_Search {
 			'sources'   => $out,
 			'followups' => $followups,
 		);
+	}
+
+	/**
+	 * The reply without the working notes some models write before it: "I'll
+	 * search the site for…", "Let me check the About page" (0.19.3). On a
+	 * results page the first line is the headline.
+	 *
+	 * Only whole lines at the very start, and never the last of the text.
+	 *
+	 * @param string $reply Agent's reply, Markdown.
+	 * @return string
+	 */
+	public static function without_narration( $reply ) {
+		$text  = str_replace( array( "\r\n", "\r" ), "\n", trim( (string) $reply ) );
+		$notes = '/^(?:(?:okay|ok|sure|great|now|first|next)[,.!]?\s+)?(?:I[\'’]ll|I will|I[\'’]m going to|I am going to|Let me|Let[\'’]s)\s+(?:(?:also|now|first|just|quickly|try|do|take|run|a|different|another|quick)\s+)*(?:search|look|check|find|pull|fetch|read|query|gather|browse|open)\b[^\n]{0,200}$/iu';
+
+		while ( preg_match( '/^([^\n]+)\n+(\S.*)$/su', $text, $m ) && preg_match( $notes, trim( $m[1] ) ) && false === strpos( $m[1], '](' ) ) {
+			$text = $m[2];
+		}
+
+		return $text;
 	}
 
 	/**
@@ -907,6 +957,17 @@ final class NPA_Search {
 	 * @return array
 	 */
 	public function finish( array $payload, $reply, $query, $latency_ms ) {
+		$clean = self::without_narration( $reply );
+		if ( trim( (string) $reply ) !== $clean ) {
+			$reply = $clean;
+			if ( isset( $payload['reply'] ) ) {
+				$payload['reply'] = $clean;
+			}
+			if ( isset( $payload['reply_html'] ) ) {
+				$payload['reply_html'] = NPA_Markdown::to_html( $clean );
+			}
+		}
+
 		$parts = self::extract( $reply, $this->host(), $this->source_hosts() );
 
 		$payload['answer_html'] = NPA_Markdown::to_html( $parts['body'] );
@@ -1402,7 +1463,7 @@ final class NPA_Search {
 	 * on (0.19.2).
 	 *
 	 * @param string $turn_id    Turn id, when the search was a turn.
-	 * @param string $name       answer | cached | published | error.
+	 * @param string $name       answer | cached | published | error | crawler.
 	 * @param int    $latency_ms Agent latency, when the agent answered.
 	 * @param string $query      The question.
 	 * @return void
@@ -1468,7 +1529,8 @@ final class NPA_Search {
 
 		return array(
 			'days'    => (int) $days,
-			'total'   => count( $events ),
+			// Searches by people: a crawler turned away is not one of them.
+			'total'   => count( $events ) - $by['crawler'],
 			'by'      => $by,
 			'latency' => NPA_Diagnostics::percentiles( $latency ),
 			'queries' => array_slice( array_values( $queries ), 0, 12 ),

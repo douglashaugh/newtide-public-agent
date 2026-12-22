@@ -4,7 +4,7 @@ Tags: agent, chat, ai, support, embed
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.19.2
+Stable tag: 0.19.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -104,6 +104,30 @@ Those are enforced by the gateway. The plugin offers an optional courtesy daily 
 7. The chat widget on the front end.
 
 == Changelog ==
+
+= 0.19.3 =
+**Crawlers no longer cost agent turns, and a visitor who leaves is no longer
+reported as a failure.**
+
+* **Searches by crawlers are not sent to the agent** — a search is answered on
+  arrival, so a crawler that followed an example question cost an agent turn
+  and filled the figures. Crawlers now get the matching pages, and a kept or
+  published answer when there is one. They are recognised by their user agent,
+  or by reusing a reference a real browser would never repeat. Service Status
+  shows how many were turned away and leaves them out of the search counts.
+  Developers: the `npa_is_crawler` filter changes who counts as one.
+* **Leaving is not failing** — a visitor who moved to another page before the
+  reply finished was counted as a failed turn and blamed on the host. Those
+  turns now read "Answered, but the visitor had already left". Turns already
+  recorded are corrected where the browser stopped waiting within two seconds.
+* **Site knowledge says when an agent has connected** — Service Status went on
+  saying "no agent has connected yet" until the agent read its first page.
+* **Tidier search answers** — some models open with working notes ("I'll search
+  the site for…"), which became the headline of the results page, or close with
+  a "Source:" line, which stopped the related questions becoming buttons. The
+  notes are dropped, the line becomes a source card, and the agent is asked for
+  neither.
+* Example and related questions on the search page are marked `nofollow`.
 
 = 0.19.2 =
 **Search privacy fixes, and page-builder sites the agent can read.** An
@@ -1048,6 +1072,9 @@ Initial build (feature-complete against the mock gateway):
 * Embed mode (Connection mode = Embed): injects RisingTide's official agent-embed.js widget using a publishable pk_ key, honouring the enable / audience / per-page-exclusion gates. Floating (site-wide bubble) or inline (via the shortcode/block) placement. The existing Proxy mode (the plugin's own widget through a server-side gateway) remains the default.
 
 == Upgrade Notice ==
+
+= 0.19.3 =
+Crawlers that follow example search questions no longer use agent turns, and visitors who leave early are no longer reported as host failures.
 
 = 0.19.2 =
 Privacy fix: visitors who continue a kept search answer in chat no longer share a conversation. The log of search terms is now off unless you turn it on.

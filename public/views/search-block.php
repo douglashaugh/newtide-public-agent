@@ -62,7 +62,7 @@ $npa_input   = $npa_search['id'] . '-input';
 				<p class="newtide-search__eyebrow"><?php esc_html_e( 'Try asking', 'newtide-public-agent' ); ?></p>
 				<div class="newtide-search__chips">
 					<?php foreach ( $npa_search['examples'] as $npa_example ) : ?>
-						<a class="newtide-search__chip" href="<?php echo esc_url( add_query_arg( $npa_search['param'], rawurlencode( $npa_example ), $npa_search['action'] ) ); ?>"><?php echo esc_html( $npa_example ); ?></a>
+						<a class="newtide-search__chip" rel="nofollow" href="<?php echo esc_url( add_query_arg( $npa_search['param'], rawurlencode( $npa_example ), $npa_search['action'] ) ); ?>"><?php echo esc_html( $npa_example ); ?></a>
 					<?php endforeach; ?>
 				</div>
 			</div>

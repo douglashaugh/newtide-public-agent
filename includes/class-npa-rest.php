@@ -301,10 +301,24 @@ class NPA_Rest {
 			$turn_id = NPA_Diagnostics::new_turn_id();
 		}
 
+		/*
+		 * Search answers on arrival, so a crawler that follows an example
+		 * question would cost an agent turn (0.19.3). It still gets a published
+		 * or kept answer, uncounted; it just cannot ask the agent. A turn id
+		 * already used gives away a crawler that does not say it is one: a
+		 * browser never makes the same random id twice, but one with a fixed
+		 * random seed makes it on every page.
+		 */
+		$crawler = self::is_crawler( (string) $request->get_header( 'user_agent' ) )
+			|| null !== $this->plugin->store->find_by_turn( $turn_id );
+
 		// A page the site owner published for this question answers it.
 		$published = $search->published_answer( $query );
 		if ( null !== $published ) {
 			$published['turn_id'] = $turn_id;
+			if ( $crawler ) {
+				return new WP_REST_Response( $published, 200 );
+			}
 			$search->record( $turn_id, 'published', 0, $query );
 			return new WP_REST_Response( $search->own_conversation( $published, $query ), 200 );
 		}
@@ -318,9 +332,17 @@ class NPA_Rest {
 		if ( ! $refresh ) {
 			$cached = $search->cache_get( $query );
 			if ( null !== $cached ) {
+				if ( $crawler ) {
+					return new WP_REST_Response( $cached, 200 );
+				}
 				$search->record( $turn_id, 'cached', 0, $query );
 				return new WP_REST_Response( $search->own_conversation( $cached, $query ), 200 );
 			}
+		}
+
+		if ( $crawler ) {
+			$search->record( $turn_id, 'crawler', 0, '' );
+			return $this->error_response( 'automated_visit', __( 'This looks like an automated visit, so the question was not sent to the agent.', 'newtide-public-agent' ), 403 );
 		}
 
 		$request->set_param( 'message', $query );
@@ -346,6 +368,28 @@ class NPA_Rest {
 		} finally {
 			$this->search = null;
 		}
+	}
+
+	/**
+	 * Whether a user agent names a crawler or an automated browser (0.19.3).
+	 *
+	 * Only what the visitor says about itself: this saves agent turns, it is
+	 * not a defense. A missing user agent is not taken as a crawler.
+	 *
+	 * @param string $user_agent User-Agent header.
+	 * @return bool
+	 */
+	public static function is_crawler( $user_agent ) {
+		// "Cubot" is a phone maker.
+		$match = 1 === preg_match( '/(?<!cu)bot|crawl|spider|slurp|headless|lighthouse|inspectiontool|mediapartners|facebookexternalhit|bingpreview/i', (string) $user_agent );
+
+		/**
+		 * Filter whether a search comes from a crawler, which is never sent to the agent.
+		 *
+		 * @param bool   $match      Whether the user agent names one.
+		 * @param string $user_agent The User-Agent header.
+		 */
+		return (bool) apply_filters( 'npa_is_crawler', $match, (string) $user_agent );
 	}
 
 	/**

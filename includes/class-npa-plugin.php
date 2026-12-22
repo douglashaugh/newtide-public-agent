@@ -4201,6 +4201,51 @@ Second line." );
 						),
 				);
 
+				// A visitor who left, or a crawler that stopped waiting, is not a failure (0.19.3).
+				$went    = NPA_Diagnostics::new_turn_id();
+				$used[]  = $went;
+				$dropped = $diag->summary( 1 )['dropped'];
+				$diag->record_client(
+					array(
+						'turn_id'    => $went,
+						'kind'       => 'left',
+						'elapsed_ms' => 5000,
+					)
+				);
+				$gone     = array_filter(
+					$diag->recent_turns( 200 ),
+					static function ( $t ) use ( $went ) {
+						return $went === $t['turn_id'];
+					}
+				);
+				$checks[] = array(
+					'label' => __( 'A visitor who leaves before the reply is not counted as a failure or blamed on the host, while a connection cut after a real wait still is', 'newtide-public-agent' ),
+					'pass'  => 'left/' === $hop(
+						array(
+							'client_status' => NPA_Diagnostics::LEFT_STATUS,
+							'client_ms'     => 9000,
+						)
+					)
+						&& 'left/' === $hop( array( 'client_ms' => 60 ) )
+						&& 'host_cut/host' === $hop( array( 'client_ms' => 15000 ) )
+						&& 'agent_timeout/agent' === $hop( array_merge( $timed_out, array( 'client_ms' => 60 ) ) )
+						&& array() === $gone && $dropped === $diag->summary( 1 )['dropped'],
+				);
+
+				// An agent that connected but read nothing is not reported as absent (0.19.3).
+				$no_stats = static function () {
+					return array();
+				};
+				add_filter( 'pre_option_' . NPA_MCP_Server::STATS_OPTION, $no_stats );
+				$diag->record_mcp( 'initialize', true, 1 );
+				$connected = $this->mcp->has_connected();
+				$mcp_line  = $this->mcp->status();
+				remove_filter( 'pre_option_' . NPA_MCP_Server::STATS_OPTION, $no_stats );
+				$checks[] = array(
+					'label' => __( 'An agent that has connected to Site knowledge but not read a page yet is shown as connected', 'newtide-public-agent' ),
+					'pass'  => $connected && ( ! $this->mcp->is_enabled() || false === strpos( $mcp_line['message'], 'no agent has connected' ) ),
+				);
+
 				// MCP calls are timed and matched to the turn they fell inside.
 				$diag->record_mcp( 'search_content', true, 850 );
 				$mcp      = $store->events_since( 'mcp', gmdate( 'Y-m-d H:i:s', (int) current_time( 'timestamp' ) - 60 ) ); // phpcs:ignore WordPress.DateTime.CurrentTimeTimestamp.Requested -- created_at is local time.
@@ -4562,6 +4607,19 @@ Second line." );
 						&& array( 'What does Tucson pay for gasoline?', 'Which refineries feed SFPP West?', 'How much gasoline does Arizona use?' ) === $parts['followups'],
 				);
 
+				// As a small model writes it (0.19.3).
+				$chatty   = NPA_Search::without_narration( "I'll search the site for Vlad's background.\n\nLet me try a different search and check the About page directly.\n\nVlad ran engineering at PDI.\n\n**Related questions**\n- Who else founded it?\n- What is Ceremity?\n\nSource: [Who We Are](https://example.test/about/) (19 May 2025)" );
+				$tidy     = NPA_Search::extract( $chatty, 'example.test' );
+				$other    = NPA_Search::extract( "Stocks rose.\n\nRelated questions\n- Why?\n\nSource: [EIA](https://www.eia.gov/petroleum/)", 'example.test' );
+				$checks[] = array(
+					'label' => __( 'Working notes before the answer (“Let me check…”) are dropped, and a closing “Source:” line does not hide the related questions; a source elsewhere stays in the text', 'newtide-public-agent' ),
+					'pass'  => 'Vlad ran engineering at PDI.' === $tidy['body'] && array( 'Who else founded it?', 'What is Ceremity?' ) === $tidy['followups']
+						&& array( 'https://example.test/about/' ) === array_column( $tidy['sources'], 'url' )
+						&& array( 'Why?' ) === $other['followups'] && false !== strpos( $other['body'], 'eia.gov' ) && false !== strpos( $other['body'], 'Stocks rose.' )
+						&& 'Let me check.' === NPA_Search::without_narration( 'Let me check.' )
+						&& "Let me know if that helps.\n\nMore." === NPA_Search::without_narration( "Let me know if that helps.\n\nMore." ),
+				);
+
 				$plain = NPA_Search::extract( "Just a sentence.\n\nAnd another.", 'example.test' );
 				$checks[] = array(
 					'label' => __( 'An answer without those sections is shown as written, with no sources and no follow-ups', 'newtide-public-agent' ),
@@ -4742,6 +4800,48 @@ Second line." );
 				$checks[] = array(
 					'label' => __( 'An administrator’s “Ask again” goes back to the agent', 'newtide-public-agent' ),
 					'pass'  => 200 === $res_c->get_status() && '' !== $spy->seen && 'agent' === ( $data_c['source'] ?? '' ),
+				);
+
+				// Crawlers never cost an agent turn (0.19.3).
+				$as_bot = static function ( $server, $q, $turn, $agent ) {
+					$request = new WP_REST_Request( 'POST', '/npa/v1/search' );
+					$request->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+					$request->set_header( 'User-Agent', $agent );
+					$request->set_param( 'q', $q );
+					$request->set_param( 'turn_id', $turn );
+					return $server->dispatch( $request );
+				};
+				$googlebot = 'Mozilla/5.0 (Linux; Android 6.0.1) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+				$chrome    = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+				$fresh_q   = 'Something nobody asked ' . $token . '?';
+				$spy->seen = '';
+				NPA_Settings::begin_test_override( $fixture );
+				$turn_g = NPA_Diagnostics::new_turn_id();
+				$turn_h = NPA_Diagnostics::new_turn_id();
+				$used[] = $turn_g;
+				$used[] = $turn_h;
+				$bot    = $as_bot( $server, $fresh_q, $turn_g, $googlebot );
+				$ev_g   = $store->find_event( $turn_g, 'search' );
+				$reused = $as_bot( $server, $fresh_q, $turn_a, $chrome );
+				$kept   = $as_bot( $server, $question, $turn_h, $googlebot );
+				$ev_h   = $store->find_event( $turn_h, 'search' );
+				$quiet  = '' === $spy->seen;
+				$turn_i = NPA_Diagnostics::new_turn_id();
+				$used[] = $turn_i;
+				$person = $as_bot( $server, $fresh_q, $turn_i, $chrome );
+				$asked  = '' !== $spy->seen;
+				if ( isset( $person->get_data()['conversation_id'] ) ) {
+					$threads[] = (string) $person->get_data()['conversation_id'];
+				}
+				NPA_Settings::end_test_override();
+				$checks[] = array(
+					'label' => __( 'A crawler, whether it says so or gives itself away by reusing a turn id, is not sent to the agent; it still gets a kept answer, uncounted; and an ordinary browser is answered', 'newtide-public-agent' ),
+					'pass'  => 403 === $bot->get_status() && 'automated_visit' === ( $bot->get_data()['error']['code'] ?? '' )
+						&& $ev_g && 'crawler' === $ev_g['name'] && '' === (string) $ev_g['detail']
+						&& 403 === $reused->get_status()
+						&& 200 === $kept->get_status() && ! $ev_h && $quiet
+						&& 200 === $person->get_status() && $asked
+						&& ! NPA_Rest::is_crawler( '' ) && ! NPA_Rest::is_crawler( 'Mozilla/5.0 (Linux; Android 13; CUBOT NOTE 50) Chrome/140.0' ),
 				);
 
 				// With no cache window every search goes to the agent.

@@ -1316,6 +1316,9 @@
 			if ( err && 'AbortError' === err.name ) {
 				failure = { kind: 'timeout', status: 0 };
 			}
+			if ( leaving ) {
+				failure = { kind: 'left', status: 0 };
+			}
 			this.report( turnId, failure.kind, failure.status, Date.now() - started );
 			this.keepLive();
 			this.hideTyping();
@@ -1324,6 +1327,23 @@
 			this.input.focus();
 		}.bind( this ) );
 	};
+
+	/* Whether the visitor is on the way to another page. A request cut off by
+	   that is not a failure. A link that only opens an app or a download also
+	   fires beforeunload, so on its own that counts for ten seconds. */
+	var leaving = false;
+	window.addEventListener( 'beforeunload', function () {
+		leaving = true;
+		window.setTimeout( function () {
+			leaving = false;
+		}, 10000 );
+	} );
+	window.addEventListener( 'pagehide', function () {
+		leaving = true;
+	} );
+	window.addEventListener( 'pageshow', function () {
+		leaving = false;
+	} );
 
 	/* A turn id: 16 hex characters, the shape the server accepts. */
 	function newTurnId() {
