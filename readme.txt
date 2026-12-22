@@ -4,7 +4,7 @@ Tags: agent, chat, ai, support, embed
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.19.3
+Stable tag: 0.19.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -104,6 +104,23 @@ Those are enforced by the gateway. The plugin offers an optional courtesy daily 
 7. The chat widget on the front end.
 
 == Changelog ==
+
+= 0.19.4 =
+**Better matching pages beside a search answer.**
+
+* **Ranked by fit** — pages were ordered only by how many of the question's
+  words they shared. A word few pages use now counts for more than one they all
+  use, a title for more than the text, and the site's own name for almost
+  nothing. A page whose title is the search comes first.
+* **Questions with one telling word find pages** — "Where are your offices?"
+  listed none. Word forms are matched too: "offices" finds "office", "pricing"
+  finds "prices".
+* **Entries from other plugins are ranked with the pages** — they were always
+  listed first, however loosely they matched. One that shares no word with a
+  question, or only a common one, is left out.
+* Developers: `npa_search_matches` now receives the question's words rarest
+  first, runs a second time with only the rarest, and its entries are put in
+  order afterwards. `'keep' => true` on an entry puts it first and keeps it.
 
 = 0.19.3 =
 **Crawlers no longer cost agent turns, and a visitor who leaves is no longer
@@ -1072,6 +1089,9 @@ Initial build (feature-complete against the mock gateway):
 * Embed mode (Connection mode = Embed): injects RisingTide's official agent-embed.js widget using a publishable pk_ key, honouring the enable / audience / per-page-exclusion gates. Floating (site-wide bubble) or inline (via the shortcode/block) placement. The existing Proxy mode (the plugin's own widget through a server-side gateway) remains the default.
 
 == Upgrade Notice ==
+
+= 0.19.4 =
+The matching pages beside a search answer are ranked by how well they fit the question, and questions with a single telling word now find pages.
 
 = 0.19.3 =
 Crawlers that follow example search questions no longer use agent turns, and visitors who leave early are no longer reported as host failures.

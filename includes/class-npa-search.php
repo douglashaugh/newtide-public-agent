@@ -86,23 +86,33 @@ final class NPA_Search {
 	/** Most matching pages listed beside the answer. */
 	const MAX_MATCHES = 8;
 
-	/** Fewer strict matches than this, and the telling words are tried one by one. */
-	const RELAXED_BELOW = 3;
+	/** Pages considered for each telling word. A word that fills this is a common one. */
+	const CANDIDATES = 20;
+
+	/** Pages scoring under this share of the best match are left out, past the first three. */
+	const WEAK_SHARE = 0.2;
+
+	/** The same for entries other plugins add, with no such exception: a wrong place is worse than none. */
+	const WEAK_SHARE_ADDED = 0.4;
+
+	/** A telling word weighing this much (few pages have it) is enough on its own to list another plugin's entry. */
+	const DISTINCTIVE = 2;
 
 	/** At most this many telling words are searched on their own. */
-	const MAX_WORDS = 4;
+	const MAX_WORDS = 6;
 
 	/**
 	 * Words a question is built from, on top of WordPress's search stopwords.
 	 * None of them picks out a page; all of them appear in most pages.
 	 */
 	const QUESTION_WORDS = array(
-		'does', 'did', 'which', 'why', 'can', 'could', 'should', 'would', 'get', 'gets', 'its', 'have', 'has', 'had', 'been',
+		'does', 'did', 'which', 'why', 'can', 'could', 'should', 'would', 'get', 'gets', 'its', 'have', 'has', 'had', 'been', 'before', 'after', 'while', 'during',
 		'over', 'last', 'few', 'many', 'much', 'there', 'their', 'they', 'them', 'than', 'then', 'into', 'between', 'and', 'not',
 		'but', 'all', 'any', 'our', 'your', 'you', 'one', 'out', 'off', 'per', 'most', 'more', 'less', 'like', 'just', 'now',
 		'new', 'use', 'used', 'using', 'make', 'makes', 'versus', 'changed', 'change', 'changes', 'happen', 'happened', 'mean',
 		'means', 'tell', 'show', 'explain', 'give', 'recent', 'recently', 'currently', 'current', 'today', 'year', 'years',
 		'month', 'months', 'week', 'weeks', 'day', 'days', 'ago', 'long', 'often', 'far', 'well', 'still', 'also', 'some',
+		'help', 'helps', 'work', 'works', 'worked', 'want', 'need', 'needs', 'find', 'look', 'looking', 'please', 'let', 'say',
 	);
 
 	/** Longest cache window, hours (a week). */
@@ -461,9 +471,11 @@ final class NPA_Search {
 	 *
 	 * WordPress search wants every word of the query in one page, which a
 	 * question rarely satisfies: "Where does Phoenix get its gasoline" found
-	 * nothing, while "Phoenix" and "gasoline" each find pages. So when the
-	 * strict search comes back thin, the question's telling words are searched
-	 * one by one and the pages that share more of them come first.
+	 * nothing, while "Phoenix" and "gasoline" each find pages. So the
+	 * question's telling words are searched one by one, and every page found is
+	 * scored (0.19.4): a word few pages use counts for more than one they all
+	 * use, a title for more than the text, and more of the question for more
+	 * than one word of it.
 	 *
 	 * @param string $query Question.
 	 * @return array<int,array{title:string,url:string,type:string,sub:string,date:string}>
@@ -472,6 +484,11 @@ final class NPA_Search {
 		$query = self::clean_query( $query );
 		$words = self::significant_words( $query );
 		$out   = array();
+		$rows  = array();
+
+		// How much each telling word says, and how well each page scored, by address.
+		$weights = array();
+		$scores  = array();
 
 		if ( mb_strlen( $query ) >= 2 ) {
 			$types = get_post_types(
@@ -482,34 +499,45 @@ final class NPA_Search {
 				'names'
 			);
 			$args  = array(
-				'post_type'           => array_values( $types ),
-				'post_status'         => 'publish',
-				'posts_per_page'      => self::MAX_MATCHES,
-				'no_found_rows'       => true,
-				'ignore_sticky_posts' => true,
+				'post_type'              => array_values( $types ),
+				'post_status'            => 'publish',
+				'posts_per_page'         => self::CANDIDATES,
+				'no_found_rows'          => true,
+				'ignore_sticky_posts'    => true,
+				'update_post_meta_cache' => false,
+				'update_post_term_cache' => false,
 			);
 
-			// Every word, as WordPress search always worked. These stay first.
-			$rows = array();
+			// Every word, as WordPress search always worked, then each telling word.
+			$posts = array();
 			foreach ( ( new WP_Query( array( 's' => $query ) + $args ) )->posts as $post ) {
-				$rows[ $post->ID ] = array( 'post' => $post, 'hits' => PHP_INT_MAX );
+				$posts[ $post->ID ] = $post;
+			}
+			foreach ( $words as $word ) {
+				$found = ( new WP_Query( array( 's' => self::stem( $word ) ) + $args ) )->posts;
+				foreach ( $found as $post ) {
+					$posts[ $post->ID ] = $post;
+				}
+				$weights[ $word ] = $this->word_weight( $word, count( $found ) );
 			}
 
-			if ( count( $rows ) < self::RELAXED_BELOW && count( $words ) > 1 ) {
-				foreach ( $words as $word ) {
-					foreach ( ( new WP_Query( array( 's' => $word ) + $args ) )->posts as $post ) {
-						if ( ! isset( $rows[ $post->ID ] ) ) {
-							$rows[ $post->ID ] = array( 'post' => $post, 'hits' => 1 );
-						} elseif ( PHP_INT_MAX !== $rows[ $post->ID ]['hits'] ) {
-							$rows[ $post->ID ]['hits']++;
-						}
-					}
+			// Best first, so a directory plugin that only tries a few words tries the telling ones.
+			arsort( $weights );
+			$words = array_map( 'strval', array_keys( $weights ) );
+
+			foreach ( $posts as $post ) {
+				$text  = trim( $post->post_excerpt . ' ' . NPA_Plain_Text::from_content( (string) $post->post_content ) );
+				$score = self::score( (string) $post->post_title, $text, $weights, $query ) * ( 'page' === $post->post_type ? 1.25 : 1 );
+				if ( $score > 0 || ! $weights ) {
+					$rows[] = array( 'post' => $post, 'score' => $score );
 				}
-				uasort( $rows, static fn( $a, $b ) => $b['hits'] <=> $a['hits'] );
 			}
+			usort( $rows, static fn( $a, $b ) => $b['score'] <=> $a['score'] );
 
 			foreach ( array_slice( $rows, 0, self::MAX_MATCHES ) as $row ) {
-				$out[] = $this->match_row( $row['post'] );
+				$match                    = $this->match_row( $row['post'] );
+				$scores[ $match['url'] ] = $row['score'];
+				$out[]                    = $match;
 			}
 		}
 
@@ -517,14 +545,36 @@ final class NPA_Search {
 		 * Filter the pages listed beside a search answer.
 		 *
 		 * Another plugin can add its own entries (an entity directory, a
-		 * glossary) or reorder them. Each entry: title, url, type, sub.
+		 * glossary). Each entry: title, url, type, sub. The list is then put in
+		 * order by how well each entry's title and sub match the question, and
+		 * an entry that shares no word with a question is left out (0.19.4);
+		 * `'keep' => true` on an entry puts it first and keeps it.
 		 *
 		 * @param array    $out   Matches so far.
 		 * @param string   $query The question.
-		 * @param string[] $words The question's telling words, longest first,
-		 *                        for a directory that matches names a word at a time.
+		 * @param string[] $words The question's telling words, rarest on this
+		 *                        site first, for a directory that matches names a
+		 *                        word at a time.
 		 */
-		$out = apply_filters( 'npa_search_matches', $out, $query, $words );
+		$out = (array) apply_filters( 'npa_search_matches', $out, $query, $words );
+
+		/*
+		 * A directory can know more than it shows: that a pipeline serves
+		 * Phoenix, or used to be called Magellan. Asked for the most telling
+		 * word alone, what it returns is a match for that word.
+		 */
+		$known = array();
+		if ( count( $words ) > 1 && has_filter( 'npa_search_matches' ) ) {
+			/** This filter is documented above. */
+			foreach ( (array) apply_filters( 'npa_search_matches', array(), $words[0], array( $words[0] ) ) as $row ) {
+				if ( is_array( $row ) && ! empty( $row['url'] ) ) {
+					$known[ $row['url'] ] = true;
+					$out[]                = $row;
+				}
+			}
+		}
+
+		$out = self::rank( $out, $scores, $weights, $query, $known );
 
 		$clean = array();
 		$seen  = array();
@@ -547,6 +597,178 @@ final class NPA_Search {
 		}
 
 		return array_slice( $clean, 0, self::MAX_MATCHES + 4 );
+	}
+
+	/**
+	 * How much a telling word says about which page is meant: 3 when one page
+	 * has it, 1 when many do. The site's own name says nothing: every page has it.
+	 *
+	 * @param string $word  Word.
+	 * @param int    $found Pages found with it, at most CANDIDATES.
+	 * @return float
+	 */
+	private function word_weight( $word, $found ) {
+		if ( mb_strtolower( get_bloginfo( 'name' ) ) === $word || 0 === strpos( $this->host(), $word . '.' ) ) {
+			return 0.1;
+		}
+
+		return 1 + 2 * log( self::CANDIDATES / min( self::CANDIDATES, max( 1, (int) $found ) ) ) / log( self::CANDIDATES );
+	}
+
+	/**
+	 * A word cut back to what its forms share, so "offices" finds "office" and
+	 * "pricing" finds "prices". English endings only; other words are untouched.
+	 *
+	 * @param string $word Lower-case word.
+	 * @return string
+	 */
+	public static function stem( $word ) {
+		$word = (string) $word;
+		if ( preg_match( '/^(.{4,})(?:ies|ing)$/u', $word, $m ) ) {
+			return $m[1];
+		}
+		return preg_match( '/^(.{3,}[^sui])s$/u', $word, $m ) ? $m[1] : $word;
+	}
+
+	/**
+	 * The pattern a telling word is looked for with: the word and its common
+	 * English forms, so "offices" is not found in "officer". On a site in
+	 * another language, anything that starts with it.
+	 *
+	 * @param string $word Lower-case word.
+	 * @return string
+	 */
+	private static function word_pattern( $word ) {
+		$word = (string) $word;
+		$stem = self::stem( $word );
+
+		if ( 0 !== strpos( get_locale(), 'en' ) || preg_match( '/(?:ies|ing)$/', $word ) ) {
+			$form = preg_quote( $stem, '/' );
+		} elseif ( preg_match( '/^(.{3,})y$/u', $stem, $m ) ) {
+			$form = preg_quote( $m[1], '/' ) . '(?:y|ies)(?![\p{L}\p{N}])';
+		} else {
+			$form = preg_quote( $stem, '/' ) . '(?:e?s|e?d|ing)?(?![\p{L}\p{N}])';
+		}
+
+		return '/(?<![\p{L}\p{N}])' . $form . '/iu';
+	}
+
+	/**
+	 * How well a title and a text match a question's telling words.
+	 *
+	 * @param string              $title   Title.
+	 * @param string              $text    Plain text.
+	 * @param array<string,float> $weights word_weight() by word.
+	 * @param string              $query   The question.
+	 * @return float 0 when no word is in either.
+	 */
+	public static function score( $title, $text, array $weights, $query ) {
+		$title = html_entity_decode( (string) $title, ENT_QUOTES, 'UTF-8' );
+		$sum   = 0.0;
+		$total = 0.0;
+		$had   = 0.0;
+
+		foreach ( $weights as $word => $weight ) {
+			$find   = self::word_pattern( (string) $word );
+			$times  = (int) preg_match_all( $find, (string) $text );
+			$total += $weight;
+			if ( preg_match( $find, $title ) ) {
+				$sum += 4 * $weight;
+				$had += $weight;
+			} elseif ( $times > 0 ) {
+				// Said often, or just as asked, it is more likely what is meant.
+				$exact = preg_match( '/(?<![\p{L}\p{N}])' . preg_quote( (string) $word, '/' ) . '(?![\p{L}\p{N}])/iu', (string) $text );
+				$sum  += $weight * ( min( 1.5, 0.9 + 0.1 * $times ) + ( $exact ? 0.5 : 0 ) );
+				$had  += $weight;
+			}
+		}
+
+		$score = $total > 0 ? $sum * ( 0.7 + 0.3 * $had / $total ) : 0.0;
+
+		// The search is the page's name.
+		if ( $score > 0 && self::normalize( $title ) === self::normalize( $query ) ) {
+			$score *= 2;
+		}
+
+		return $score;
+	}
+
+	/**
+	 * Every match in one order, whichever plugin it came from.
+	 *
+	 * @param array               $list    Rows after the filter.
+	 * @param array<string,float> $scores  Scores of this plugin's own rows, by address.
+	 * @param array<string,float> $weights word_weight() by word.
+	 * @param string              $query   The question.
+	 * @param array<string,bool>  $known   Addresses a directory gave for the most telling word alone.
+	 * @return array
+	 */
+	private static function rank( array $list, array $scores, array $weights, $query, array $known = array() ) {
+		if ( ! $weights ) {
+			return $list;
+		}
+
+		$top    = (float) reset( $weights );
+		$total  = array_sum( $weights );
+		$ranked = array();
+		foreach ( $list as $row ) {
+			if ( ! is_array( $row ) || empty( $row['url'] ) || empty( $row['title'] ) ) {
+				continue;
+			}
+			if ( ! empty( $row['keep'] ) ) {
+				$score = PHP_INT_MAX;
+			} elseif ( isset( $scores[ $row['url'] ] ) ) {
+				$score = $scores[ $row['url'] ];
+			} else {
+				$score = self::score( (string) $row['title'], isset( $row['sub'] ) ? (string) $row['sub'] : '', $weights, $query );
+				$shown = $row['title'] . ' ' . ( isset( $row['sub'] ) ? $row['sub'] : '' );
+				$had   = 0;
+				$hits  = 0;
+				$most  = isset( $known[ $row['url'] ] ) ? $top : 0;
+				foreach ( $weights as $word => $weight ) {
+					if ( preg_match( self::word_pattern( (string) $word ), $shown ) ) {
+						$had += $weight;
+						$most = max( $most, $weight );
+						++$hits;
+					}
+				}
+				// One ordinary word in common ("distributor") is a coincidence.
+				if ( count( $weights ) > 1 && $most < self::DISTINCTIVE && $hits < 2 && $had < $total / 2 ) {
+					continue;
+				}
+				if ( 1 === count( $weights ) || isset( $known[ $row['url'] ] ) ) {
+					$score = max( $score, 3 * $top * ( 0.7 + 0.3 * $top / $total ) );
+				}
+			}
+			if ( $score > 0 ) {
+				$ranked[] = array( 'row' => $row, 'score' => $score );
+			}
+		}
+		usort( $ranked, static fn( $a, $b ) => $b['score'] <=> $a['score'] );
+
+		// The best real score: a kept row says nothing about the others.
+		$best = 0;
+		foreach ( $ranked as $r ) {
+			if ( PHP_INT_MAX !== $r['score'] ) {
+				$best = $r['score'];
+				break;
+			}
+		}
+
+		$out = array();
+		foreach ( $ranked as $r ) {
+			$url = $r['row']['url'];
+			if ( isset( $scores[ $url ] ) ) {
+				$fits = count( $out ) < 3 || $r['score'] >= $best * self::WEAK_SHARE;
+			} else {
+				$fits = $r['score'] >= $best * self::WEAK_SHARE_ADDED || ( isset( $known[ $url ] ) && $top >= self::DISTINCTIVE );
+			}
+			if ( $fits ) {
+				$out[] = $r['row'];
+			}
+		}
+
+		return $out;
 	}
 
 	/**

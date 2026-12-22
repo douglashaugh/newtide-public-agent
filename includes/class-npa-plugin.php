@@ -4669,6 +4669,74 @@ Second line." );
 						&& array( 'inventories', 'crude' ) === NPA_Search::significant_words( 'How have US crude inventories changed over the last few months?' ),
 				);
 
+				// Ranking (0.19.4): one order for every row, whichever plugin it came from.
+				$tag       = substr( $token, 0, 8 ) . 'k';
+				$ranked_id = wp_insert_post(
+					array(
+						'post_type'    => 'page',
+						'post_status'  => 'publish',
+						'post_title'   => 'Office ' . $tag,
+						'post_content' => 'Where to find us.',
+					)
+				);
+				$vague_id  = wp_insert_post(
+					array(
+						'post_type'    => 'post',
+						'post_status'  => 'publish',
+						'post_title'   => 'Minutes',
+						'post_content' => 'Our officer mentioned ' . $tag . ' once.',
+					)
+				);
+				$posts[]   = (int) $ranked_id;
+				$posts[]   = (int) $vague_id;
+				$directory = static function ( $rows, $q, $words ) use ( $tag ) {
+					$rows   = (array) $rows;
+					$rows[] = array(
+						'title' => 'Unrelated depot',
+						'url'   => 'https://example.test/unrelated/',
+						'type'  => 'Depot',
+						'sub'   => 'Nowhere',
+					);
+					$rows[] = array(
+						'title' => 'Pinned',
+						'url'   => 'https://example.test/pinned/',
+						'type'  => 'Notice',
+						'sub'   => '',
+						'keep'  => true,
+					);
+					// Known to serve the place without showing it.
+					if ( array( $tag ) === $words ) {
+						$rows[] = array(
+							'title' => 'West line',
+							'url'   => 'https://example.test/west-line/',
+							'type'  => 'Pipeline',
+							'sub'   => '',
+						);
+						unset( $rows[ count( $rows ) - 3 ] );
+					}
+					return $rows;
+				};
+				$had_filter = isset( $GLOBALS['wp_filter']['npa_search_matches'] ) ? $GLOBALS['wp_filter']['npa_search_matches'] : null;
+				remove_all_filters( 'npa_search_matches' );
+				$offices = array_column( $search->matches( 'Where are your ' . $tag . ' offices?' ), 'url' );
+				add_filter( 'npa_search_matches', $directory, 10, 3 );
+				$listed = array_column( $search->matches( 'Where are your ' . $tag . ' offices?' ), 'url' );
+				remove_all_filters( 'npa_search_matches' );
+				if ( null !== $had_filter ) {
+					$GLOBALS['wp_filter']['npa_search_matches'] = $had_filter; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- put back as it was.
+				}
+				$checks[] = array(
+					'label' => __( 'Matching pages are ranked by how well they fit: a title before a passing mention, “offices” finds “office” but not “officer”', 'newtide-public-agent' ),
+					'pass'  => isset( $offices[0] ) && get_permalink( $ranked_id ) === $offices[0] && in_array( get_permalink( $vague_id ), $offices, true )
+						&& NPA_Search::score( 'The officer', '', array( 'offices' => 1 ), 'offices' ) <= 0
+						&& NPA_Search::score( 'Our office', '', array( 'offices' => 1 ), 'offices' ) > 0,
+				);
+				$checks[] = array(
+					'label' => __( 'Entries another plugin adds are held to the same standard: one sharing no word with the question is left out, one it knows for the question’s rarest word is listed, and one marked keep comes first', 'newtide-public-agent' ),
+					'pass'  => ! in_array( 'https://example.test/unrelated/', $listed, true ) && in_array( 'https://example.test/west-line/', $listed, true )
+						&& 'https://example.test/pinned/' === ( $listed[0] ?? '' ),
+				);
+
 				// ── Through the proxy ─────────────────────────────────────────
 				$grant_admin = static function ( $caps ) {
 					$caps['manage_options'] = true;
