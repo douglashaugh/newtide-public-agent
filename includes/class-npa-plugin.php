@@ -2138,6 +2138,89 @@ final class NPA_Plugin {
 						&& 'Short page about SAP.' === NPA_MCP_Tools::excerpt_for( 'Short page about SAP.', array( 'sap' ), 400 ),
 				);
 
+				// The words a visitor uses are not always the page's (0.19.6).
+				$made = array();
+				$tag  = 'npa_suite_plans';
+				$runs = 0;
+				$seen = null;
+				add_shortcode(
+					$tag,
+					static function () use ( &$runs, &$seen ) {
+						++$runs;
+						$seen = get_current_user_id();
+						echo 'stray output';
+						return "<script>var zqx = 1;</script><table><tr>\n<th>Plan</th>\n<th>Zqxfree</th></tr>\n<tr><td>Calls a day</td>\n\t<td>50</td></tr></table><p>" . str_repeat( 'Every plan reads the same prices and inventories. ', 5 ) . '</p>';
+					}
+				);
+				foreach (
+					array(
+						'convention' => array( 'Next stop: Zqxexpo 2091, Las Vegas', 'We are headed to the Zqxwest convention in Zqxember 2091. ' . str_repeat( 'Join us on the show floor to talk about fuel. ', 5 ) ),
+						'conference' => array( 'Next stop: Zqxsigma 2091, Vail', 'We are headed to the winter conference in Zqxember 2091. ' . str_repeat( 'Join us in the mountains to talk about fuel. ', 5 ) ),
+						'plans'      => array( 'Zqxplan account', '[' . $tag . ']' ),
+					) as $name => $page
+				) {
+					$made[ $name ] = wp_insert_post(
+						array(
+							'post_title'   => $page[0],
+							'post_content' => $page[1],
+							'post_status'  => 'publish',
+							'post_type'    => 'page',
+							'post_date'    => '2013-11-09 10:00:00',
+						)
+					);
+				}
+				$asked = get_current_user_id();
+				$close = $this->mcp_tools->call( 'search_content', array( 'query' => 'conference Zqxember 2091' ) );
+				$exact = $this->mcp_tools->call( 'search_content', array( 'query' => '"conference Zqxember 2091"' ) );
+				$ids   = array_column( $close['results'], 'id' );
+				$rows  = array_combine( $ids, $close['results'] );
+				$full  = isset( $rows[ $made['conference'] ] ) ? $rows[ $made['conference'] ] : array();
+				$near  = isset( $rows[ $made['convention'] ] ) ? $rows[ $made['convention'] ] : array();
+				$checks[] = array(
+					'label' => __( 'A search few pages match in full also gives the closest pages, after the full matches and with the words each lacks; a quoted search does not', 'newtide-public-agent' ),
+					'pass'  => $full && $near && $ids[0] === $made['conference'] && ! isset( $full['missing_words'] )
+						&& array( 'conference' ) === $near['missing_words'] && false !== strpos( $close['note'], 'missing_words' )
+						&& ! in_array( $made['convention'], array_column( $exact['results'], 'id' ), true ),
+				);
+
+				$plans = $this->mcp_tools->call( 'get_content', array( 'identifier' => (string) $made['plans'] ) );
+				$again = $this->mcp_tools->call( 'search_content', array( 'query' => 'Zqxplan account cost' ) );
+				$hit   = array_values( array_filter( $again['results'], static fn( $row ) => $row['id'] === $made['plans'] ) );
+				$ran   = $runs;
+				add_filter( 'npa_read_generated_page', '__return_false' );
+				$off   = $this->mcp_tools->call( 'get_content', array( 'identifier' => (string) $made['plans'] ) );
+				remove_filter( 'npa_read_generated_page', '__return_false' );
+				$checks[] = array(
+					'label' => __( 'A page another plugin writes when it is opened is read as a signed-out visitor sees it, once, without scripts, and can be left out with a filter', 'newtide-public-agent' ),
+					'pass'  => false !== strpos( $plans['content'], 'Calls a day | 50' ) && false === strpos( $plans['content'], 'var zqx' )
+						&& false === strpos( $plans['content'], 'stray' ) && false !== strpos( $plans['note'], 'generated' )
+						&& 0 === $seen && $asked === get_current_user_id() && 1 === $ran
+						&& $hit && false !== strpos( $hit[0]['excerpt'], 'Plan | Zqxfree' ) && array( 'cost' ) === $hit[0]['missing_words']
+						&& '' === $off['content'],
+				);
+
+				$old = $this->mcp_tools->call( 'get_content', array( 'identifier' => (string) $made['conference'] ) );
+				$wrote = wp_update_post(
+					array(
+						'ID'           => $made['conference'],
+						'post_content' => get_post( $made['conference'] )->post_content . ' Updated.',
+					)
+				);
+				$fresh = $this->mcp_tools->call( 'get_content', array( 'identifier' => (string) $made['conference'] ) );
+				$checks[] = array(
+					'label' => __( 'A page changed since it was published says when, so an old page kept up to date is not called out of date', 'newtide-public-agent' ),
+					'pass'  => $wrote && '2013-11-09' === $fresh['published'] && ! empty( $fresh['updated'] )
+						&& $fresh['updated'] === current_time( 'Y-m-d' ) && false !== strpos( $fresh['note'], 'last updated' )
+						&& ( ! isset( $old['updated'] ) || $old['updated'] > $old['published'] ),
+				);
+
+				remove_shortcode( $tag );
+				$plan_post = get_post( $made['plans'] );
+				delete_transient( 'npa_generated_' . md5( NPA_VERSION . '|' . $plan_post->ID . '|' . $plan_post->post_modified_gmt . '|' . $plan_post->post_content ) );
+				foreach ( $made as $id ) {
+					wp_delete_post( $id, true );
+				}
+
 				// Every result must stay inside the context budget.
 				$search = $this->mcp_tools->call( 'search_content', array( 'limit' => NPA_MCP_Tools::MAX_ROWS ) );
 				$size   = strlen( (string) wp_json_encode( $search ) );

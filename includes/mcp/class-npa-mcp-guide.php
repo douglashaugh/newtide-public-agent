@@ -168,9 +168,10 @@ class NPA_MCP_Guide {
 					'list',
 					array(
 						'Only published, public, non-password-protected content. A draft or private page cannot be read, even by ID.',
-						'Shortcodes are stripped, never executed, so embedded galleries, forms and widgets do not appear in the text.',
+						'Shortcodes are taken out of written pages, so embedded galleries, forms and widgets do not appear in the text. A page that is nothing but shortcodes is read as a visitor who is not signed in sees it.',
 						'Pages that are almost all layout and very little prose are left out of search results, so they do not read as empty.',
 						sprintf( 'Results are bounded: at most %1$d rows per call, and about %2$d KB per result.', NPA_MCP_Tools::MAX_ROWS, (int) round( NPA_MCP_Tools::MAX_RESULT_BYTES / 1024 ) ),
+						'When few pages hold every word of a search, the closest ones are added, and `missing_words` lists the words each does not contain.',
 						'Search matches words, not meaning. One empty result does not mean the site lacks the subject; try a synonym or browse by taxonomy term.',
 					),
 				),

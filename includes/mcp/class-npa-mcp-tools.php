@@ -63,6 +63,21 @@ class NPA_MCP_Tools {
 	const MIN_WORDS = 20;
 
 	/**
+	 * Most pages one search will generate to read them; how much of a
+	 * generated page is kept to search in; and how much is handed over in
+	 * full. In bytes: a glossary or directory can run to hundreds of thousands.
+	 */
+	const MAX_GENERATED       = 3;
+	const MAX_GENERATED_TEXT  = 200000;
+	const MAX_GENERATED_GIVEN = 32000;
+
+	/** Fewer pages than this with every word, and close ones are added. */
+	const FEW_RESULTS = 3;
+
+	/** Most close pages added to a search. */
+	const MAX_CLOSE = 5;
+
+	/**
 	 * Cached tool table.
 	 *
 	 * @var array|null
@@ -100,7 +115,8 @@ class NPA_MCP_Tools {
 				'description' => 'Search the site\'s published pages, posts and other public content by free '
 					. 'text, content type, taxonomy term or date. Returns titles, dates, content type, '
 					. 'links and short excerpts around the matching words — not full bodies. Use it to find what the site says '
-					. 'about a subject, then get_content for the piece you need in full. Omit the query '
+					. 'about a subject, then get_content for the piece you need in full. A row with '
+					. 'missing_words is only close: the page does not contain those words. Omit the query '
 					. 'to list the most recent content. Search matches words rather than meaning, so if '
 					. 'nothing comes back, try a synonym or browse by taxonomy term before concluding '
 					. 'the site does not cover the topic.',
@@ -124,7 +140,8 @@ class NPA_MCP_Tools {
 				'description' => 'Return the full text of a single page or post, with its title, publication '
 					. 'date, content type, taxonomy terms and permalink. Use after search_content when an '
 					. 'excerpt is not enough to answer properly. Always link the page when you use it, and '
-					. 'give its date — anything time-sensitive in the text was true when written.',
+					. 'give its date (the updated date when there is one) — anything time-sensitive in '
+					. 'the text was true when written.',
 				'schema'      => array(
 					'type'       => 'object',
 					'required'   => array( 'identifier' ),
@@ -455,36 +472,29 @@ class NPA_MCP_Tools {
 			);
 		}
 
-		$query   = new WP_Query( $query_args );
-		$words   = empty( $args['query'] ) ? array() : self::query_words( (string) $args['query'] );
-		$results = array();
-		$partial = array();
+		$query     = new WP_Query( $query_args );
+		$words     = empty( $args['query'] ) ? array() : self::query_words( (string) $args['query'] );
+		$results   = array();
+		$others    = array();
+		$seen      = array();
+		$generated = 0;
 
 		foreach ( $query->posts as $post_id ) {
-			$post = get_post( (int) $post_id );
+			$seen[ (int) $post_id ] = true;
+			$row                    = $this->result_row( (int) $post_id, $words, $generated );
 
-			if ( ! $post ) {
+			if ( ! $row ) {
 				continue;
 			}
-
-			$text = $this->post_text( $post );
-
-			if ( str_word_count( $text ) < self::MIN_WORDS ) {
-				continue;
-			}
-
-			$meta               = $this->post_meta( $post );
-			$meta['excerpt']    = self::excerpt_for( $text, $words, 400 );
-			$meta['word_count'] = str_word_count( $text );
 
 			/*
 			 * WordPress matches letters, not words: "SAP" also finds
 			 * "disappear". Pages holding the words themselves go first (0.19.5).
 			 */
-			if ( self::has_words( $meta['title'] . "\n" . $text, $words ) ) {
-				$results[] = $meta;
-			} elseif ( count( $partial ) < $limit ) {
-				$partial[] = $meta;
+			if ( empty( $row['missing_words'] ) ) {
+				$results[] = $row;
+			} elseif ( count( $others ) < $limit ) {
+				$others[] = $row;
 			}
 
 			if ( count( $results ) >= $limit ) {
@@ -492,15 +502,167 @@ class NPA_MCP_Tools {
 			}
 		}
 
-		$results = array_slice( array_merge( $results, $partial ), 0, $limit );
+		/*
+		 * WordPress wants every word on the page. "Events in February 2027"
+		 * then misses an event whose text says "convention", and the agent
+		 * says there is none. So when few pages have them all, the closest are
+		 * added, each saying which words it lacks (0.19.6). A search with
+		 * quotes or an excluded word asked for exactly that, and is left alone.
+		 */
+		if ( count( $words ) > 1 && count( $results ) < min( self::FEW_RESULTS, $limit ) && ! preg_match( '/"|(?:^|\s)-\S/', (string) $args['query'] ) ) {
+			list( $ids, $weights ) = $this->close_ids( $query_args, $words );
+			$need                  = (int) ceil( count( $words ) / 2 );
+			$close                 = array();
+
+			foreach ( $ids as $post_id ) {
+				$row = isset( $seen[ $post_id ] ) ? null : $this->result_row( $post_id, $words, $generated );
+
+				if ( ! $row ) {
+					continue;
+				}
+
+				$missing = isset( $row['missing_words'] ) ? $row['missing_words'] : array();
+
+				if ( ! $missing ) {
+					$results[] = $row;
+				} elseif ( count( $words ) - count( $missing ) >= $need ) {
+					// An event counts for more than a page that mentions one.
+					$told    = array_merge( array( $row['title'] ), self::type_names( $row['type'] ) );
+					$close[] = array(
+						'row'   => $row,
+						'score' => array_sum( array_diff_key( $weights, array_flip( $missing ) ) )
+							+ array_sum( array_diff_key( $weights, array_flip( self::missing( implode( "\n", $told ), $words ) ) ) ),
+					);
+				}
+			}
+
+			usort( $close, static fn( $a, $b ) => $b['score'] <=> $a['score'] );
+			$others = array_merge( array_column( array_slice( $close, 0, self::MAX_CLOSE ), 'row' ), $others );
+		}
+
+		$results = array_slice( array_merge( $results, $others ), 0, $limit );
+		$note    = 'Nothing matched. Search matches words, not meaning: try a synonym, or browse with list_taxonomy_terms before concluding the site does not cover this.';
+
+		if ( $results ) {
+			$note = 'Excerpts only: the opening of each page and, when the match is further down, the passage around it. Call get_content with a slug or URL for the full text.';
+
+			if ( array_filter( array_column( $results, 'missing_words' ) ) ) {
+				$note .= ' A row with missing_words does not contain those words: it is a close match, which may use another word for the same thing, or not cover it at all.';
+			}
+		}
 
 		return array(
 			'results' => $results,
 			'count'   => count( $results ),
-			'note'    => $results
-				? 'Excerpts only: the opening of each page and, when the match is further down, the passage around it. Call get_content with a slug or URL for the full text.'
-				: 'Nothing matched. Search matches words, not meaning: try a synonym, or browse with list_taxonomy_terms before concluding the site does not cover this.',
+			'note'    => $note,
 		);
+	}
+
+	/**
+	 * One search result, or null for a page with nothing to read.
+	 *
+	 * @param int      $post_id   Post.
+	 * @param string[] $words     Lower-case words looked for.
+	 * @param int      $generated Pages generated so far in this search.
+	 * @return array|null
+	 */
+	private function result_row( $post_id, array $words, &$generated ) {
+		$post = get_post( $post_id );
+
+		if ( ! $post ) {
+			return null;
+		}
+
+		$text = $this->post_text( $post );
+
+		if ( str_word_count( $text ) < self::MIN_WORDS ) {
+			// Generating a page costs a page view: only where its title is asked for.
+			if ( $generated >= self::MAX_GENERATED || count( self::missing( get_the_title( $post ), $words ) ) === count( $words ) ) {
+				return null;
+			}
+
+			++$generated;
+			$text = $this->generated_text( $post );
+
+			if ( str_word_count( $text ) < self::MIN_WORDS ) {
+				return null;
+			}
+		}
+
+		$row               = $this->post_meta( $post );
+		$row['excerpt']    = self::excerpt_for( $text, $words, 400 );
+		$row['word_count'] = str_word_count( $text );
+
+		// "Event" and "Fleet Cards" describe the page too, wherever they are kept.
+		$about   = array_merge( array( $row['title'] ), self::type_names( $post->post_type ), ...array_values( $row['terms'] ) );
+		$missing = self::missing( implode( "\n", $about ) . "\n" . $text, $words );
+
+		if ( $missing ) {
+			$row['missing_words'] = $missing;
+		}
+
+		return $row;
+	}
+
+	/**
+	 * Pages holding some of the words, those with the most and rarest first.
+	 *
+	 * @param array    $query_args The search, with its filters.
+	 * @param string[] $words      Lower-case words.
+	 * @return array{0:int[],1:array<string,float>} Post IDs, and what each word counts for.
+	 */
+	private function close_ids( array $query_args, array $words ) {
+		$most    = 100;
+		$scores  = array();
+		$weights = array();
+
+		foreach ( $words as $word ) {
+			$one = array_merge(
+				$query_args,
+				array(
+					's'              => NPA_Search::stem( $word ),
+					'posts_per_page' => $most,
+				)
+			);
+			$ids = ( new WP_Query( $one ) )->posts;
+
+			// A word that names a content type means everything of that type.
+			$types = array_filter(
+				(array) $query_args['post_type'],
+				static fn( $type ) => ! self::missing( implode( "\n", self::type_names( $type ) ), array( $word ) )
+			);
+
+			if ( $types ) {
+				unset( $one['s'] );
+				$one['post_type'] = array_values( $types );
+				$one['orderby']   = 'date';
+				$ids              = array_merge( $ids, ( new WP_Query( $one ) )->posts );
+			}
+
+			$ids              = array_unique( array_map( 'intval', $ids ) );
+			$weights[ $word ] = 1 + 2 * log( $most / min( $most, max( 1, count( $ids ) ) ) ) / log( $most );
+
+			foreach ( $ids as $id ) {
+				$scores[ $id ] = ( isset( $scores[ $id ] ) ? $scores[ $id ] : 0 ) + $weights[ $word ];
+			}
+		}
+
+		arsort( $scores );
+
+		return array( array_slice( array_keys( $scores ), 0, 40 ), $weights );
+	}
+
+	/**
+	 * What a content type is called. Posts and pages are left out: "page" in a
+	 * question says nothing about which.
+	 *
+	 * @param string $type Post type.
+	 * @return string[]
+	 */
+	private static function type_names( $type ) {
+		$object = in_array( $type, array( 'post', 'page' ), true ) ? null : get_post_type_object( $type );
+
+		return $object ? array( (string) $object->labels->name, (string) $object->labels->singular_name ) : array();
 	}
 
 	/**
@@ -555,8 +717,19 @@ class NPA_MCP_Tools {
 			);
 		}
 
-		$text  = $this->post_text( $post );
-		$words = str_word_count( $text );
+		$text      = $this->post_text( $post );
+		$words     = str_word_count( $text );
+		$generated = false;
+
+		if ( $words < self::MIN_WORDS ) {
+			$page = $this->generated_text( $post );
+
+			if ( str_word_count( $page ) >= self::MIN_WORDS ) {
+				$text      = $page;
+				$words     = str_word_count( $page );
+				$generated = true;
+			}
+		}
 
 		if ( $words < self::MIN_WORDS ) {
 			return array_merge(
@@ -571,15 +744,34 @@ class NPA_MCP_Tools {
 			);
 		}
 
+		$meta = $this->post_meta( $post );
+
+		if ( $generated ) {
+			$note = 'This page is generated each time it is opened. The text is what a visitor who is not signed in sees now, without charts or anything interactive. Cite the page; its published date does not date its figures.';
+
+			if ( strlen( $text ) > self::MAX_GENERATED_GIVEN ) {
+				$text  = wp_check_invalid_utf8( self::excerpt( $text, self::MAX_GENERATED_GIVEN ), true );
+				$note .= ' This is only the start of a long page: do not say it lacks something. Search for the word with search_content to see the passage about it.';
+			}
+		} elseif ( isset( $meta['updated'] ) ) {
+			$note = sprintf(
+				'Published %1$s, last updated %2$s. Cite the page and give the updated date — anything time-sensitive was accurate then.',
+				get_the_date( 'j F Y', $post ),
+				get_the_modified_date( 'j F Y', $post )
+			);
+		} else {
+			$note = sprintf(
+				'Published %s. Anything time-sensitive in this text was accurate then — cite the page and its date.',
+				get_the_date( 'j F Y', $post )
+			);
+		}
+
 		return array_merge(
-			$this->post_meta( $post ),
+			$meta,
 			array(
 				'word_count' => $words,
 				'content'    => $text,
-				'note'       => sprintf(
-					'Published %s. Anything time-sensitive in this text was accurate then — cite the page and its date.',
-					get_the_date( 'j F Y', $post )
-				),
+				'note'       => $note,
 			)
 		);
 	}
@@ -672,14 +864,84 @@ class NPA_MCP_Tools {
 	/**
 	 * Reduce a post to readable prose.
 	 *
-	 * Shortcodes are removed and never executed, and page-builder layout is
-	 * taken off the prose it wraps. See NPA_Plain_Text.
+	 * Shortcodes are removed, not run, and page-builder layout is taken off the
+	 * prose it wraps. See NPA_Plain_Text, and generated_text() for pages that
+	 * are nothing but shortcodes.
 	 *
 	 * @param WP_Post $post Post to render.
 	 * @return string
 	 */
 	private function post_text( WP_Post $post ) {
 		return NPA_Plain_Text::from_content( $post->post_content );
+	}
+
+	/**
+	 * The words of a page that another plugin writes when it is opened: a
+	 * price list, a plan comparison, a directory. Its stored content is only
+	 * the shortcode, so the agent said the site did not have it (0.19.6).
+	 *
+	 * This is the one place a shortcode is run, and only for a public page
+	 * with no text of its own. It is run as a visitor who is not signed in, so
+	 * the agent sees what the public sees. Kept for a quarter of an hour.
+	 *
+	 * @param WP_Post $post Public post.
+	 * @return string Empty when there is nothing to read.
+	 */
+	private function generated_text( WP_Post $post ) {
+		// This plugin's own chat and search box say nothing about the site.
+		$content = (string) preg_replace( '/\[\/?newtide_[^\]]*\]/i', '', NPA_Plain_Text::unwrap_builder( $post->post_content ) );
+
+		/**
+		 * Filter whether the agent may read a page made only of shortcodes.
+		 *
+		 * @param bool    $read Whether to generate and read it.
+		 * @param WP_Post $post The page.
+		 */
+		if ( strip_shortcodes( $content ) === $content || ! apply_filters( 'npa_read_generated_page', true, $post ) ) {
+			return '';
+		}
+
+		$key  = 'npa_generated_' . md5( NPA_VERSION . '|' . $post->ID . '|' . $post->post_modified_gmt . '|' . $content );
+		$kept = get_transient( $key );
+
+		if ( is_string( $kept ) ) {
+			return $kept;
+		}
+
+		$user   = get_current_user_id();
+		$before = isset( $GLOBALS['post'] ) ? $GLOBALS['post'] : null;
+		$level  = ob_get_level();
+		$html   = '';
+
+		wp_set_current_user( 0 );
+		$GLOBALS['post'] = $post; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- restored below.
+		setup_postdata( $post );
+		ob_start();
+
+		try {
+			$html = do_shortcode( $content );
+		} catch ( Throwable $e ) {
+			$html = '';
+		} finally {
+			while ( ob_get_level() > $level ) {
+				ob_end_clean();
+			}
+
+			$GLOBALS['post'] = $before; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+			if ( $before instanceof WP_Post ) {
+				setup_postdata( $before );
+			}
+			wp_set_current_user( $user );
+		}
+
+		// Controls and drawings are not sentences.
+		$html = (string) preg_replace( '/<(script|style|noscript|template|select|svg|canvas)\b.*?<\/\1>/is', ' ', (string) $html );
+		$text = self::excerpt( NPA_Plain_Text::from_content( $html ), self::MAX_GENERATED_TEXT );
+		$text = wp_check_invalid_utf8( $text, true );
+
+		set_transient( $key, $text, 15 * MINUTE_IN_SECONDS );
+
+		return $text;
 	}
 
 	/**
@@ -699,7 +961,10 @@ class NPA_MCP_Tools {
 			}
 		}
 
-		return array(
+		$published = get_the_date( 'Y-m-d', $post );
+		$updated   = get_the_modified_date( 'Y-m-d', $post );
+
+		$meta = array(
 			'id'        => $post->ID,
 			'slug'      => $post->post_name,
 			/*
@@ -710,9 +975,16 @@ class NPA_MCP_Tools {
 			'title'     => html_entity_decode( get_the_title( $post ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ),
 			'url'       => get_permalink( $post ),
 			'type'      => $post->post_type,
-			'published' => get_the_date( 'Y-m-d', $post ),
+			'published' => $published,
 			'terms'     => $terms,
 		);
+
+		// An old page kept up to date is not old (0.19.6).
+		if ( $updated > $published ) {
+			$meta['updated'] = $updated;
+		}
+
+		return $meta;
 	}
 
 	/**
@@ -728,24 +1000,25 @@ class NPA_MCP_Tools {
 			$words = preg_split( '/[^\p{L}\p{N}]+/u', mb_strtolower( $query ), -1, PREG_SPLIT_NO_EMPTY );
 		}
 
-		return array_values( array_unique( (array) $words ) );
+		$words = array_values( array_unique( (array) $words ) );
+
+		// Every page is about the site itself: its name finds nothing.
+		$name = mb_strtolower( get_bloginfo( 'name' ) );
+		$host = (string) preg_replace( '/^www\./', '', mb_strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) ) );
+		$told = array_values( array_filter( $words, static fn( $word ) => $word !== $name && 0 !== strpos( $host, $word . '.' ) ) );
+
+		return $told ? $told : $words;
 	}
 
 	/**
-	 * Whether a text holds every one of the words, as words.
+	 * The words a text does not hold, as words.
 	 *
 	 * @param string   $text  Plain text.
 	 * @param string[] $words Lower-case words.
-	 * @return bool
+	 * @return string[]
 	 */
-	private static function has_words( $text, array $words ) {
-		foreach ( $words as $word ) {
-			if ( ! preg_match( NPA_Search::word_pattern( $word ), $text ) ) {
-				return false;
-			}
-		}
-
-		return true;
+	private static function missing( $text, array $words ) {
+		return array_values( array_filter( $words, static fn( $word ) => ! preg_match( NPA_Search::word_pattern( $word ), $text ) ) );
 	}
 
 	/**

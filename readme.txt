@@ -4,7 +4,7 @@ Tags: agent, chat, ai, support, embed
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.19.5
+Stable tag: 0.19.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -104,6 +104,24 @@ Those are enforced by the gateway. The plugin offers an optional courtesy daily 
 7. The chat widget on the front end.
 
 == Changelog ==
+
+= 0.19.6 =
+**The agent finds pages that use other words, and pages other plugins write.**
+
+* **Close matches** — WordPress search wants every word on the page, so
+  "conference in February" missed an event that calls itself a convention, and
+  the agent could say there was none. When few pages hold every word, Site
+  knowledge now adds the closest ones and tells the agent which words each does
+  not contain. A page's type and categories count as its words.
+* **Pages made only of shortcodes** — a plan comparison or price page that
+  another plugin writes when it is opened looked empty to the agent. It is now
+  read as a visitor who is not signed in sees it. Pages with text of their own
+  are read as before, and their shortcodes are still not run.
+* **Updated dates** — the agent is told when a page was last updated, not only
+  when it was published, so it no longer calls a current page old.
+* Table cells no longer run together in the text the agent reads.
+* Developers: return false from `npa_read_generated_page` to leave a generated
+  page unread.
 
 = 0.19.5 =
 **The agent finds what is deep in a page.**
@@ -1102,6 +1120,9 @@ Initial build (feature-complete against the mock gateway):
 * Embed mode (Connection mode = Embed): injects RisingTide's official agent-embed.js widget using a publishable pk_ key, honouring the enable / audience / per-page-exclusion gates. Floating (site-wide bubble) or inline (via the shortcode/block) placement. The existing Proxy mode (the plugin's own widget through a server-side gateway) remains the default.
 
 == Upgrade Notice ==
+
+= 0.19.6 =
+Agents using Site knowledge now find pages that word things differently, and can read pages other plugins generate.
 
 = 0.19.5 =
 Agents using Site knowledge now see the part of a page that matched their search, not only its opening.

@@ -52,6 +52,8 @@ final class NPA_Plain_Text {
 	public static function from_content( $content ) {
 		$text = self::unwrap_builder( (string) $content );
 		$text = strip_shortcodes( $text );
+		// So one table cell does not run into the next.
+		$text = preg_replace( '/\s*<\/t[dh]>\s*<t[dh]\b[^>]*>\s*/i', ' | ', $text );
 		// So a heading does not run into the paragraph after it.
 		$text = preg_replace( '/<\/(?:p|div|h[1-6]|li|tr|blockquote|section|article)>|<br\s*\/?>/i', "$0\n", $text );
 		$text = wp_strip_all_tags( $text, false );
