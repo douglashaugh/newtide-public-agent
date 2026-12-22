@@ -638,7 +638,7 @@ final class NPA_Search {
 	 * @param string $word Lower-case word.
 	 * @return string
 	 */
-	private static function word_pattern( $word ) {
+	public static function word_pattern( $word ) {
 		$word = (string) $word;
 		$stem = self::stem( $word );
 
@@ -932,7 +932,8 @@ final class NPA_Search {
 			 * questions, which hid them (0.19.3). Links to this site become
 			 * cards; a line naming anything else goes back under the answer.
 			 */
-			if ( '' === $kept && preg_match( '/^(.*\S)\s*\n\s*([*_]{0,2}(?:sources?|references?)[*_]{0,2}\s*:[^\n]*\S)$/isu', $body, $m ) ) {
+			if ( '' === $kept && preg_match( '/^(.*\S)\s*\n\s*(\[?[*_]{0,2}(?:sources?|references?)[*_]{0,2}\s*:[^\n]*\S)$/isu', $body, $m ) ) {
+				$m[2]  = self::source_line( $m[2] );
 				$links = self::links_in( $m[2] );
 				$ours  = array_filter(
 					$links,
@@ -1012,21 +1013,59 @@ final class NPA_Search {
 	}
 
 	/**
+	 * A closing source line as Markdown. Some models put the whole line in
+	 * brackets and the address in parentheses, which is no link at all:
+	 * "[Source: Who We Are (https://…), published May 2025]" (0.19.5).
+	 *
+	 * @param string $line The line.
+	 * @return string
+	 */
+	private static function source_line( $line ) {
+		$line = trim( (string) $line );
+
+		if ( preg_match( '/^\[(.*)\]$/su', $line, $m ) ) {
+			$line = trim( $m[1] );
+		}
+
+		return (string) preg_replace( '/([^\s()\[\]:;,][^()\[\]:;,]*?)\s*\((https?:\/\/[^\s)]+)\)/iu', '[$1]($2)', $line );
+	}
+
+	/**
 	 * The reply without the working notes some models write before it: "I'll
 	 * search the site for…", "Let me check the About page" (0.19.3). On a
 	 * results page the first line is the headline.
 	 *
-	 * Only whole lines at the very start, and never the last of the text.
+	 * Sentence by sentence, because the notes can run straight into the answer.
+	 * A remark between two notes ("Nothing came back for that name. I'll try
+	 * related terms.") goes with them (0.19.5). Only at the very start, never a
+	 * sentence with a link or formatting, and never the last of the text.
 	 *
 	 * @param string $reply Agent's reply, Markdown.
 	 * @return string
 	 */
 	public static function without_narration( $reply ) {
 		$text  = str_replace( array( "\r\n", "\r" ), "\n", trim( (string) $reply ) );
-		$notes = '/^(?:(?:okay|ok|sure|great|now|first|next)[,.!]?\s+)?(?:I[\'’]ll|I will|I[\'’]m going to|I am going to|Let me|Let[\'’]s)\s+(?:(?:also|now|first|just|quickly|try|do|take|run|a|different|another|quick)\s+)*(?:search|look|check|find|pull|fetch|read|query|gather|browse|open)\b[^\n]{0,200}$/iu';
+		$notes = '/^(?:(?:okay|ok|sure|great|now|first|next)[,.!]?\s+)?(?:I[\'’]ll|I will|I[\'’]m going to|I am going to|I need to|Let me|Let[\'’]s)\s+(?:(?:also|now|first|just|quickly|try|do|take|run|a|an|the|different|another|quick|broader|wider|more|specific|related)\s+)*(?:search|look|check|find|pull|fetch|read|query|gather|browse|open|try)\b[^\n]{0,200}$/iu';
 
-		while ( preg_match( '/^([^\n]+)\n+(\S.*)$/su', $text, $m ) && preg_match( $notes, trim( $m[1] ) ) && false === strpos( $m[1], '](' ) ) {
-			$text = $m[2];
+		// Sentences are looked at in order; each note found drops all before it.
+		$rest = $text;
+		$skip = 0;
+
+		while ( $skip < 3 && preg_match( '/^((?:[^\n]*?(?<!\b\p{Lu})[.!?…]["”\'’)]*(?=\s+["“\'‘*_\[#\p{Lu}\p{N}-]))|[^\n]+(?=\n))\s+(\S.*)$/su', $rest, $m ) ) {
+			$sentence = trim( $m[1] );
+
+			if ( strlen( $sentence ) > 300 || preg_match( '/\]\(|https?:|\*\*|__|^(?:[#>|*+-]|\d+[.)]\s|(?:yes|no)\b)/iu', $sentence ) ) {
+				break;
+			}
+
+			$rest = $m[2];
+
+			if ( preg_match( $notes, $sentence ) ) {
+				$text = $rest;
+				$skip = 0;
+			} else {
+				++$skip;
+			}
 		}
 
 		return $text;

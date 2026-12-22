@@ -99,7 +99,7 @@ class NPA_MCP_Tools {
 				'group'       => __( 'Content', 'newtide-public-agent' ),
 				'description' => 'Search the site\'s published pages, posts and other public content by free '
 					. 'text, content type, taxonomy term or date. Returns titles, dates, content type, '
-					. 'links and short excerpts — not full bodies. Use it to find what the site says '
+					. 'links and short excerpts around the matching words — not full bodies. Use it to find what the site says '
 					. 'about a subject, then get_content for the piece you need in full. Omit the query '
 					. 'to list the most recent content. Search matches words rather than meaning, so if '
 					. 'nothing comes back, try a synonym or browse by taxonomy term before concluding '
@@ -456,7 +456,9 @@ class NPA_MCP_Tools {
 		}
 
 		$query   = new WP_Query( $query_args );
+		$words   = empty( $args['query'] ) ? array() : self::query_words( (string) $args['query'] );
 		$results = array();
+		$partial = array();
 
 		foreach ( $query->posts as $post_id ) {
 			$post = get_post( (int) $post_id );
@@ -472,21 +474,31 @@ class NPA_MCP_Tools {
 			}
 
 			$meta               = $this->post_meta( $post );
-			$meta['excerpt']    = $this->excerpt( $text, 400 );
+			$meta['excerpt']    = self::excerpt_for( $text, $words, 400 );
 			$meta['word_count'] = str_word_count( $text );
 
-			$results[] = $meta;
+			/*
+			 * WordPress matches letters, not words: "SAP" also finds
+			 * "disappear". Pages holding the words themselves go first (0.19.5).
+			 */
+			if ( self::has_words( $meta['title'] . "\n" . $text, $words ) ) {
+				$results[] = $meta;
+			} elseif ( count( $partial ) < $limit ) {
+				$partial[] = $meta;
+			}
 
 			if ( count( $results ) >= $limit ) {
 				break;
 			}
 		}
 
+		$results = array_slice( array_merge( $results, $partial ), 0, $limit );
+
 		return array(
 			'results' => $results,
 			'count'   => count( $results ),
 			'note'    => $results
-				? 'Excerpts only — call get_content with a slug or URL for the full text.'
+				? 'Excerpts only: the opening of each page and, when the match is further down, the passage around it. Call get_content with a slug or URL for the full text.'
 				: 'Nothing matched. Search matches words, not meaning: try a synonym, or browse with list_taxonomy_terms before concluding the site does not cover this.',
 		);
 	}
@@ -704,13 +716,128 @@ class NPA_MCP_Tools {
 	}
 
 	/**
+	 * The words of a query worth looking for in a text.
+	 *
+	 * @param string $query Search query.
+	 * @return string[] Lower case.
+	 */
+	private static function query_words( $query ) {
+		$words = NPA_Search::significant_words( $query );
+
+		if ( ! $words ) {
+			$words = preg_split( '/[^\p{L}\p{N}]+/u', mb_strtolower( $query ), -1, PREG_SPLIT_NO_EMPTY );
+		}
+
+		return array_values( array_unique( (array) $words ) );
+	}
+
+	/**
+	 * Whether a text holds every one of the words, as words.
+	 *
+	 * @param string   $text  Plain text.
+	 * @param string[] $words Lower-case words.
+	 * @return bool
+	 */
+	private static function has_words( $text, array $words ) {
+		foreach ( $words as $word ) {
+			if ( ! preg_match( NPA_Search::word_pattern( $word ), $text ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * An excerpt that shows why a page matched: its opening and, when the
+	 * words are further down, the passage holding most of them. An opening
+	 * alone hid a system named deep in a long page, and the agent then said
+	 * the site did not mention it (0.19.5).
+	 *
+	 * @param string   $text  Plain text.
+	 * @param string[] $words Lower-case words looked for.
+	 * @param int      $chars Maximum length, roughly.
+	 * @return string
+	 */
+	public static function excerpt_for( $text, array $words, $chars ) {
+		$text    = (string) $text;
+		$opening = self::excerpt( $text, $chars );
+
+		if ( strlen( $text ) <= $chars ) {
+			return $opening;
+		}
+
+		$hits   = array();
+		$hidden = false;
+
+		foreach ( $words as $word ) {
+			if ( ! preg_match_all( NPA_Search::word_pattern( $word ), $text, $m, PREG_OFFSET_CAPTURE ) ) {
+				continue;
+			}
+
+			$offsets = array_column( array_slice( $m[0], 0, 50 ), 1 );
+
+			$hits[ $word ] = $offsets;
+			$hidden        = $hidden || $offsets[0] + strlen( $m[0][0][0] ) > strlen( $opening );
+		}
+
+		if ( ! $hidden ) {
+			return $opening;
+		}
+
+		$lead   = self::excerpt( $text, (int) ( $chars * 0.35 ) );
+		$window = (int) ( $chars * 0.65 );
+		$before = (int) ( $window / 3 );
+		$best   = 0;
+		$start  = 0;
+
+		foreach ( $hits as $offsets ) {
+			foreach ( $offsets as $offset ) {
+				$from  = max( 0, $offset - $before );
+				$score = 0;
+
+				// A word the page uses once says more than one it repeats.
+				foreach ( $hits as $others ) {
+					foreach ( $others as $other ) {
+						if ( $other >= $from && $other < $from + $window - 20 ) {
+							$score += 1 + 1 / count( $others );
+							break;
+						}
+					}
+				}
+
+				if ( $score > $best || ( $score === $best && $from < $start ) ) {
+					$best  = $score;
+					$start = $from;
+				}
+			}
+		}
+
+		// Overlapping the opening: one longer run of text reads better.
+		if ( $start <= strlen( $lead ) ) {
+			return self::excerpt( $text, $start + $window );
+		}
+
+		$part  = substr( $text, $start, $window );
+		$space = strpos( $part, ' ' );
+		$part  = false === $space || $space > $before ? $part : substr( $part, $space + 1 );
+
+		if ( $start + $window < strlen( $text ) ) {
+			$space = strrpos( $part, ' ' );
+			$part  = ( false === $space ? $part : substr( $part, 0, $space ) ) . '…';
+		}
+
+		return wp_check_invalid_utf8( $lead . ' ' . trim( $part ), true );
+	}
+
+	/**
 	 * Trim to a word boundary.
 	 *
 	 * @param string $text  Source text.
 	 * @param int    $chars Maximum characters.
 	 * @return string
 	 */
-	private function excerpt( $text, $chars ) {
+	private static function excerpt( $text, $chars ) {
 		if ( strlen( $text ) <= $chars ) {
 			return $text;
 		}

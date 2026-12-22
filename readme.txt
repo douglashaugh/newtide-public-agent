@@ -4,7 +4,7 @@ Tags: agent, chat, ai, support, embed
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.19.4
+Stable tag: 0.19.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -104,6 +104,19 @@ Those are enforced by the gateway. The plugin offers an optional courtesy daily 
 7. The chat widget on the front end.
 
 == Changelog ==
+
+= 0.19.5 =
+**The agent finds what is deep in a page.**
+
+* **Search excerpts show the passage that matched** — Site knowledge gave the
+  agent only the first 400 characters of each page it found. A product or system
+  named further down stayed hidden, and the agent could say the site did not
+  mention it. It now gets the opening and the text around the match.
+* **Words, not letters** — a search for "SAP" also finds "disappear" in
+  WordPress. Pages holding the word itself now come first.
+* **Tidier search answers** — notes such as "Let me try a broader search" are
+  dropped even when they run into the answer, and a closing "[Source: …]" line in
+  brackets becomes a source card.
 
 = 0.19.4 =
 **Better matching pages beside a search answer.**
@@ -1089,6 +1102,9 @@ Initial build (feature-complete against the mock gateway):
 * Embed mode (Connection mode = Embed): injects RisingTide's official agent-embed.js widget using a publishable pk_ key, honouring the enable / audience / per-page-exclusion gates. Floating (site-wide bubble) or inline (via the shortcode/block) placement. The existing Proxy mode (the plugin's own widget through a server-side gateway) remains the default.
 
 == Upgrade Notice ==
+
+= 0.19.5 =
+Agents using Site knowledge now see the part of a page that matched their search, not only its opening.
 
 = 0.19.4 =
 The matching pages beside a search answer are ranked by how well they fit the question, and questions with a single telling word now find pages.

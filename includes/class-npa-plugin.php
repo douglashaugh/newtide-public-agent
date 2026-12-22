@@ -2124,6 +2124,20 @@ final class NPA_Plugin {
 						&& 'See [1] and [sic].' === NPA_Plain_Text::from_content( 'See [1] and [sic].' ),
 				);
 
+				// What the agent sees of a long page is the part that matched.
+				$filler   = str_repeat( 'Teams disappear into spreadsheets every week. ', 60 );
+				$long     = 'We build software for fuels. ' . $filler . 'It connects with systems like OnBase, PDI, SAP, and RightAngle. ' . $filler;
+				$deep     = NPA_MCP_Tools::excerpt_for( $long, array( 'sap' ), 400 );
+				$checks[] = array(
+					'label' => __( 'A search excerpt shows the passage that matched, however far down the page, and the words themselves rather than letters inside another word', 'newtide-public-agent' ),
+					'pass'  => 0 === strpos( $deep, 'We build software for fuels.' )
+						&& false !== strpos( $deep, 'OnBase, PDI, SAP, and RightAngle' )
+						&& strlen( $deep ) < 460
+						&& false === strpos( NPA_MCP_Tools::excerpt_for( $long, array( 'software' ), 400 ), 'SAP' )
+						&& NPA_MCP_Tools::excerpt_for( $long, array(), 400 ) === NPA_MCP_Tools::excerpt_for( $long, array( 'netsuite' ), 400 )
+						&& 'Short page about SAP.' === NPA_MCP_Tools::excerpt_for( 'Short page about SAP.', array( 'sap' ), 400 ),
+				);
+
 				// Every result must stay inside the context budget.
 				$search = $this->mcp_tools->call( 'search_content', array( 'limit' => NPA_MCP_Tools::MAX_ROWS ) );
 				$size   = strlen( (string) wp_json_encode( $search ) );
@@ -4618,6 +4632,21 @@ Second line." );
 						&& array( 'Why?' ) === $other['followups'] && false !== strpos( $other['body'], 'eia.gov' ) && false !== strpos( $other['body'], 'Stocks rose.' )
 						&& 'Let me check.' === NPA_Search::without_narration( 'Let me check.' )
 						&& "Let me know if that helps.\n\nMore." === NPA_Search::without_narration( "Let me know if that helps.\n\nMore." ),
+				);
+
+				// As five models wrote it on a live site (0.19.5).
+				$bracket  = NPA_Search::extract( "He ran Parkland USA.\n\n[Source: Who We Are (https://example.test/about/), published May 2025]", 'example.test' );
+				$nested   = NPA_Search::extract( "He ran Parkland USA.\n\n[Source: [Who We Are](https://example.test/about/), May 2025]", 'example.test' );
+				$checks[] = array(
+					'label' => __( 'Working notes that run into the answer are dropped, remarks between them too, and an answer that only mentions checking is left alone; a source line in brackets becomes a card', 'newtide-public-agent' ),
+					'pass'  => 'This site does not publish it.' === NPA_Search::without_narration( "I need to check what the site says about security certifications. Let me try a broader search on security. This site does not publish it." )
+						&& 'Two events are listed.' === NPA_Search::without_narration( "Let me try a broader search for events.\n\nI see the site has an \"Events\" content type. Let me search that specifically.\n\nTwo events are listed." )
+						&& 'The site does not name NetSuite. Ask the team.' === NPA_Search::without_narration( "Nothing came back for that name. I’ll try related terms the site might use instead. The site does not name NetSuite. Ask the team." )
+						&& "Yes. I'll check the U.S. page for you.\n\nIt opens at 9." === NPA_Search::without_narration( "Yes. I'll check the U.S. page for you.\n\nIt opens at 9." )
+						&& "It has four offices. They are in three countries. Let me know which you need." === NPA_Search::without_narration( "It has four offices. They are in three countries. Let me know which you need." )
+						&& 'He ran Parkland USA.' === $bracket['body'] && $bracket['body'] === $nested['body']
+						&& array( array( 'title' => 'Who We Are', 'url' => 'https://example.test/about/' ) ) === $bracket['sources']
+						&& $bracket['sources'] === $nested['sources'],
 				);
 
 				$plain = NPA_Search::extract( "Just a sentence.\n\nAnd another.", 'example.test' );
