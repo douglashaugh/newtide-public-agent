@@ -125,7 +125,7 @@ final class NPA_Search {
 	const SHORTCODE_PARAM = 'q';
 
 	/** Event names written to the search log. */
-	const EVENTS = array( 'answer', 'cached', 'published', 'error', 'crawler' );
+	const EVENTS = array( 'answer', 'cached', 'published', 'error', 'crawler', 'waiting' );
 
 	/**
 	 * Plugin.
@@ -160,6 +160,7 @@ final class NPA_Search {
 		add_shortcode( 'newtide_search', array( $this, 'render_shortcode' ) );
 		add_filter( 'template_include', array( $this, 'template_include' ), 99 );
 		add_filter( 'wp_robots', array( $this, 'robots' ) );
+		add_filter( 'robots_txt', array( $this, 'robots_txt' ), 20, 2 );
 		// After NPA_Public::register_assets() (priority 10), which registers the stylesheet this reuses.
 		add_action( 'wp_enqueue_scripts', array( $this, 'register_assets' ), 20 );
 	}
@@ -255,6 +256,26 @@ final class NPA_Search {
 	}
 
 	/**
+	 * Ask crawlers not to open search results: each one is a question for the
+	 * agent (0.19.7). Only the site's own search address, so a page elsewhere
+	 * that happens to take an "s" parameter is still crawled.
+	 *
+	 * @param string $output Robots.txt so far.
+	 * @param bool   $public Whether the site allows search engines.
+	 * @return string
+	 */
+	public function robots_txt( $output, $public ) {
+		if ( ! $public || ! $this->replaces_search() ) {
+			return $output;
+		}
+
+		$path = (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH );
+		$path = '' === $path ? '/' : $path;
+
+		return rtrim( (string) $output ) . "\n\nUser-agent: *\nDisallow: {$path}?s=\nDisallow: {$path}search/\n";
+	}
+
+	/**
 	 * Register the search script; enqueue it when the page is ours.
 	 *
 	 * @return void
@@ -298,6 +319,7 @@ final class NPA_Search {
 			'canSave'       => $this->can_save(),
 			'i18n'          => array(
 				'searching'    => __( 'Searching…', 'newtide-public-agent' ),
+				'getAnswer'    => __( 'Get the answer', 'newtide-public-agent' ),
 				'waitWorking'  => __( 'Reading the site…', 'newtide-public-agent' ),
 				'waitLong'     => __( 'Still working. Questions that need data can take up to a minute.', 'newtide-public-agent' ),
 				'answer'       => __( 'Answer', 'newtide-public-agent' ),
@@ -1760,6 +1782,20 @@ final class NPA_Search {
 		$latency = array();
 		$queries = array();
 
+		// A page that waited, then found its person, is that person's search.
+		$answered = array();
+		foreach ( $events as $event ) {
+			if ( 'waiting' !== (string) $event['name'] ) {
+				$answered[ (string) $event['turn_id'] ] = true;
+			}
+		}
+		$events = array_filter(
+			$events,
+			static function ( $event ) use ( $answered ) {
+				return 'waiting' !== (string) $event['name'] || ! isset( $answered[ (string) $event['turn_id'] ] );
+			}
+		);
+
 		foreach ( $events as $event ) {
 			$name = (string) $event['name'];
 			if ( isset( $by[ $name ] ) ) {
@@ -1790,8 +1826,8 @@ final class NPA_Search {
 
 		return array(
 			'days'    => (int) $days,
-			// Searches by people: a crawler turned away is not one of them.
-			'total'   => count( $events ) - $by['crawler'],
+			// Searches by people: a crawler turned away, or a page nobody was on, is not one of them.
+			'total'   => count( $events ) - $by['crawler'] - $by['waiting'],
 			'by'      => $by,
 			'latency' => NPA_Diagnostics::percentiles( $latency ),
 			'queries' => array_slice( array_values( $queries ), 0, 12 ),

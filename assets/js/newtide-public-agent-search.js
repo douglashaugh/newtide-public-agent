@@ -91,6 +91,34 @@
 		return t( 'hoursAgo', '%d hours ago' ).replace( '%d', String( Math.round( seconds / 3600 ) ) );
 	}
 
+	/* Somebody clicked or submitted on this site in the last two minutes, so a
+	   person brought this page up. Crawlers open addresses; they do not click.
+	   The chat widget's script, which is on every page, notes it too. */
+	var PERSON_KEY = 'npa_person';
+	var PERSON_MS = 120000;
+
+	function notePerson( e ) {
+		if ( e && e.isTrusted ) {
+			try {
+				window.sessionStorage.setItem( PERSON_KEY, String( Date.now() ) );
+			} catch ( err ) {} // eslint-disable-line no-empty
+		}
+	}
+	document.addEventListener( 'click', notePerson, true );
+	document.addEventListener( 'submit', notePerson, true );
+
+	function personArrived() {
+		try {
+			var at = parseInt( window.sessionStorage.getItem( PERSON_KEY ), 10 );
+			return at > 0 && Date.now() - at < PERSON_MS;
+		} catch ( err ) {
+			return false;
+		}
+	}
+
+	/* What only a visitor does. Not 'scroll': a script can cause one. */
+	var SIGNS = [ 'pointermove', 'pointerdown', 'touchstart', 'wheel', 'keydown' ];
+
 	function Search( root ) {
 		this.root = root;
 		this.query = root.getAttribute( 'data-query' ) || '';
@@ -105,9 +133,44 @@
 		this.data = null;
 
 		if ( this.query && this.body ) {
-			this.run( false );
+			// With no sign of a person yet, only a kept or published answer is fetched.
+			this.run( false, ! personArrived() );
 		}
 	}
+
+	/* No kept answer, and nobody seen: ask the agent at the first sign of a
+	   person, or when they press the button. */
+	Search.prototype.waitForPerson = function ( turnId ) {
+		var self = this;
+		var gone = false;
+
+		this.clearStatus();
+		if ( this.answer ) {
+			this.answer.setAttribute( 'aria-busy', 'false' );
+		}
+
+		var btn = el( 'button', 'newtide-search__tool', { type: 'button' } );
+		btn.textContent = t( 'getAnswer', 'Get the answer' );
+		this.body.innerHTML = '';
+		this.body.appendChild( btn );
+
+		function go( e ) {
+			if ( gone || ( e && ! e.isTrusted ) ) {
+				return;
+			}
+			gone = true;
+			SIGNS.forEach( function ( name ) {
+				document.removeEventListener( name, go, true );
+			} );
+			btn.removeEventListener( 'click', go );
+			self.run( false, false, turnId );
+		}
+
+		SIGNS.forEach( function ( name ) {
+			document.addEventListener( name, go, { capture: true, passive: true } );
+		} );
+		btn.addEventListener( 'click', go );
+	};
 
 	Search.prototype.urlFor = function ( q ) {
 		var sep = -1 === this.base.indexOf( '?' ) ? '?' : '&';
@@ -136,9 +199,9 @@
 
 	/* Ask the server. With a cached or published answer this returns JSON at
 	   once; otherwise the reply streams and the body fills as it is written. */
-	Search.prototype.run = function ( refresh ) {
+	Search.prototype.run = function ( refresh, waiting, sameTurn ) {
 		var self = this;
-		var turnId = newTurnId();
+		var turnId = sameTurn || newTurnId();
 		var started = Date.now();
 
 		this.data = null;
@@ -171,7 +234,10 @@
 		if ( refresh ) {
 			body.refresh = true;
 		}
-		var streaming = !! cfg.stream && !! window.TextDecoder && !! window.ReadableStream;
+		if ( waiting ) {
+			body.waiting = true;
+		}
+		var streaming = ! waiting && !! cfg.stream && !! window.TextDecoder && !! window.ReadableStream;
 		if ( streaming ) {
 			body.stream = true;
 		}
@@ -204,7 +270,9 @@
 			} );
 		} ).then( function ( res ) {
 			window.clearTimeout( timer );
-			if ( res.ok && res.data && res.data.reply ) {
+			if ( res.ok && res.data && res.data.waiting ) {
+				self.waitForPerson( turnId );
+			} else if ( res.ok && res.data && res.data.reply ) {
 				self.render( res.data, turnId );
 			} else {
 				var msg = ( res.data && res.data.error && res.data.error.message ) || t( 'error', 'The search could not be answered right now.' );

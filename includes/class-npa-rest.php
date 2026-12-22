@@ -214,6 +214,9 @@ class NPA_Rest {
 					'refresh' => array(
 						'type' => 'boolean',
 					),
+					'waiting' => array(
+						'type' => 'boolean',
+					),
 				),
 			)
 		);
@@ -343,6 +346,23 @@ class NPA_Rest {
 		if ( $crawler ) {
 			$search->record( $turn_id, 'crawler', 0, '' );
 			return $this->error_response( 'automated_visit', __( 'This looks like an automated visit, so the question was not sent to the agent.', 'newtide-public-agent' ), 403 );
+		}
+
+		/*
+		 * The results page is open but nobody has been seen on it (0.19.7).
+		 * Most such visits are crawlers with an ordinary browser's name,
+		 * following an example question. The page asks again, under the same
+		 * turn id, at the first sign of a person.
+		 */
+		if ( $request->get_param( 'waiting' ) ) {
+			$search->record( $turn_id, 'waiting', 0, '' );
+			return new WP_REST_Response(
+				array(
+					'waiting' => true,
+					'turn_id' => $turn_id,
+				),
+				200
+			);
 		}
 
 		$request->set_param( 'message', $query );
@@ -676,6 +696,11 @@ class NPA_Rest {
 
 		if ( ! $this->throttle_ok() ) {
 			return $this->error_response( 'rate_limited', self::friendly_message( 'rate_limited' ), 429 );
+		}
+
+		// A chat message from a declared crawler costs no agent turn either (0.19.7).
+		if ( null === $this->search && self::is_crawler( (string) $request->get_header( 'user_agent' ) ) ) {
+			return $this->error_response( 'automated_visit', __( 'This looks like an automated visit, so the question was not sent to the agent.', 'newtide-public-agent' ), 403 );
 		}
 
 		if ( $this->plugin->budget->is_exhausted() ) {

@@ -5024,6 +5024,44 @@ Second line." );
 						&& ! NPA_Rest::is_crawler( '' ) && ! NPA_Rest::is_crawler( 'Mozilla/5.0 (Linux; Android 13; CUBOT NOTE 50) Chrome/140.0' ),
 				);
 
+				// A results page with nobody on it does not ask the agent (0.19.7).
+				$wait_q    = 'Nobody is here to ask ' . $token . '?';
+				$turn_w    = NPA_Diagnostics::new_turn_id();
+				$used[]    = $turn_w;
+				$spy->seen = '';
+				NPA_Settings::begin_test_override( $fixture );
+				$before = $search->summary( 1 );
+				$alone  = $ask( $server, $wait_q, $turn_w, array( 'waiting' => true ) );
+				$held   = $search->summary( 1 );
+				$silent = '' === $spy->seen;
+				$came   = $ask( $server, $wait_q, $turn_w );
+				$after  = $search->summary( 1 );
+				if ( isset( $came->get_data()['conversation_id'] ) ) {
+					$threads[] = (string) $came->get_data()['conversation_id'];
+				}
+				$chat = new WP_REST_Request( 'POST', '/npa/v1/message' );
+				$chat->set_header( 'X-WP-Nonce', wp_create_nonce( 'wp_rest' ) );
+				$chat->set_header( 'User-Agent', $googlebot );
+				$chat->set_param( 'message', $wait_q );
+				$spoke     = '' !== $spy->seen;
+				$spy->seen = '';
+				$chat_bot  = $server->dispatch( $chat );
+				NPA_Settings::end_test_override();
+				$checks[] = array(
+					'label' => __( 'A results page opened with no sign of a person does not ask the agent, and asks once somebody is there; a crawler cannot use the chat either', 'newtide-public-agent' ),
+					'pass'  => 200 === $alone->get_status() && ! empty( $alone->get_data()['waiting'] ) && $silent
+						&& $held['by']['waiting'] === $before['by']['waiting'] + 1 && $held['total'] === $before['total']
+						&& 200 === $came->get_status() && $spoke && 'agent' === ( $came->get_data()['source'] ?? '' )
+						&& $after['by']['waiting'] === $before['by']['waiting'] && $after['total'] === $before['total'] + 1
+						&& 403 === $chat_bot->get_status() && '' === $spy->seen,
+				);
+
+				$robots   = $search->replaces_search() ? $search->robots_txt( "User-agent: *\nDisallow: /wp-admin/\n", true ) : "\nDisallow: /?s=\n";
+				$checks[] = array(
+					'label' => __( 'robots.txt asks crawlers to leave search results alone, and says nothing when the site is not public', 'newtide-public-agent' ),
+					'pass'  => false !== strpos( $robots, "?s=\n" ) && 'x' === $search->robots_txt( 'x', false ),
+				);
+
 				// With no cache window every search goes to the agent.
 				$spy->seen = '';
 				NPA_Settings::begin_test_override( array_merge( $fixture, array( 'search_cache_hours' => 0 ) ) );

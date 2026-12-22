@@ -4,7 +4,7 @@ Tags: agent, chat, ai, support, embed
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.19.6
+Stable tag: 0.19.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -104,6 +104,20 @@ Those are enforced by the gateway. The plugin offers an optional courtesy daily 
 7. The chat widget on the front end.
 
 == Changelog ==
+
+= 0.19.7 =
+**Crawlers stop using up agent answers.**
+
+* **The search page waits for a person** — it used to ask the agent as soon as
+  it opened, so a crawler that followed an example question cost an answer even
+  when it passed for an ordinary browser. It now asks at once when somebody
+  clicked or searched on the site to get there. Otherwise it waits for the first
+  movement, tap or key, or a press of "Get the answer". A kept or published
+  answer still shows straight away.
+* **robots.txt** — while the agent answers the site's search, crawlers are asked
+  not to open search results.
+* **Chat** — a crawler that says it is one cannot use the chat either.
+* Service Status shows how many search pages were opened with nobody there.
 
 = 0.19.6 =
 **The agent finds pages that use other words, and pages other plugins write.**

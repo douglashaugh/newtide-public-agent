@@ -1590,6 +1590,19 @@
 		} );
 	} );
 
+	/* A real click or form submit on this page, noted for the search results
+	   page: it asks the agent at once when a person brought it up, and waits for
+	   one when a crawler did (0.19.7). Kept in this tab only. */
+	function notePerson( e ) {
+		if ( e && e.isTrusted ) {
+			try {
+				window.sessionStorage.setItem( 'npa_person', String( Date.now() ) );
+			} catch ( err ) {} // eslint-disable-line no-empty
+		}
+	}
+	document.addEventListener( 'click', notePerson, true );
+	document.addEventListener( 'submit', notePerson, true );
+
 	function init() {
 		var mounts = document.querySelectorAll( '[data-npa-widget]' );
 		Array.prototype.forEach.call( mounts, function ( m ) {

@@ -98,6 +98,18 @@ $npa_s_secs = static function ( $ms ) {
 	</p>
 <?php endif; ?>
 
+<?php if ( $npa_s['by']['waiting'] > 0 ) : ?>
+	<p class="description">
+		<?php
+		printf(
+			/* translators: %d: searches opened with nobody there. */
+			esc_html( _n( '%d search page was opened with no sign of a person, so the agent was not asked. Not counted above.', '%d search pages were opened with no sign of a person, so the agent was not asked. Not counted above.', (int) $npa_s['by']['waiting'], 'newtide-public-agent' ) ),
+			(int) $npa_s['by']['waiting']
+		);
+		?>
+	</p>
+<?php endif; ?>
+
 <?php if ( ! empty( $npa_s['queries'] ) ) : ?>
 	<h4><?php esc_html_e( 'What visitors searched for', 'newtide-public-agent' ); ?></h4>
 	<table class="widefat striped npa-status">
