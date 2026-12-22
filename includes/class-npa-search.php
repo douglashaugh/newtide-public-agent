@@ -58,6 +58,19 @@ final class NPA_Search {
 	/** Transient prefix for cached answers. */
 	const TRANSIENT = 'npa_search_';
 
+	/**
+	 * Option: how many times the kept answers have been cleared. Part of every
+	 * cache key, so clearing works where transients live in an object cache
+	 * and cannot be listed.
+	 */
+	const GENERATION_OPTION = 'npa_search_generation';
+
+	/** Option: the kept answers' transient names and when each expires. */
+	const INDEX_OPTION = 'npa_search_index';
+
+	/** Most kept answers the index follows; the soonest to expire go first. */
+	const MAX_INDEX = 1000;
+
 	/** Option recording which version last flushed rewrite rules for the post type. */
 	const REWRITE_OPTION = 'npa_search_rewrite';
 
@@ -550,7 +563,7 @@ final class NPA_Search {
 			'title' => get_the_title( $post ),
 			'url'   => (string) get_permalink( $post ),
 			'type'  => $type ? (string) $type->labels->singular_name : (string) $post->post_type,
-			'sub'   => wp_trim_words( wp_strip_all_tags( strip_shortcodes( (string) $text ) ), 22, '…' ),
+			'sub'   => wp_trim_words( NPA_Plain_Text::from_content( (string) $text ), 22, '…' ),
 			'date'  => get_the_date( '', $post ),
 		);
 	}
@@ -934,7 +947,7 @@ final class NPA_Search {
 			return null;
 		}
 
-		$stored = get_transient( self::TRANSIENT . self::key( $query ) );
+		$stored = get_transient( self::cache_name( $query ) );
 		if ( ! is_array( $stored ) || empty( $stored['reply'] ) ) {
 			return null;
 		}
@@ -943,7 +956,63 @@ final class NPA_Search {
 		$stored['cached']    = true;
 		$stored['cached_at'] = isset( $stored['time'] ) ? (int) $stored['time'] : 0;
 
+		// Never an earlier visitor's conversation; see own_conversation().
+		$stored['conversation_id'] = '';
+
 		return $stored;
+	}
+
+	/**
+	 * Give this visitor a conversation of their own for an answer that was not
+	 * written for them.
+	 *
+	 * A kept answer used to carry the first asker's conversation id, so
+	 * "Continue in chat" put everyone who got that answer into one
+	 * conversation, where the agent could answer one visitor from what another
+	 * had said. Now each gets a new id, whose history starts with the exchange
+	 * on their screen.
+	 *
+	 * @param array  $payload Kept or published payload.
+	 * @param string $query   The question.
+	 * @return array
+	 */
+	public function own_conversation( array $payload, $query ) {
+		$id = NPA_Conversation::new_id();
+
+		if ( $this->plugin->settings->get( 'conversation_memory' ) ) {
+			NPA_Conversation::append( $id, (string) $query, isset( $payload['reply'] ) ? (string) $payload['reply'] : '' );
+		}
+
+		$payload['conversation_id'] = $id;
+
+		return $payload;
+	}
+
+	/**
+	 * Transient name of the kept answer to a question.
+	 *
+	 * @param string $query Question.
+	 * @return string
+	 */
+	private static function cache_name( $query ) {
+		return self::TRANSIENT . (int) get_option( self::GENERATION_OPTION, 0 ) . '_' . self::key( $query );
+	}
+
+	/**
+	 * The index of kept answers, without the expired ones.
+	 *
+	 * @return array<string,int> Transient name => expiry timestamp.
+	 */
+	private static function cache_index() {
+		$index = get_option( self::INDEX_OPTION, array() );
+		$now   = time();
+
+		return array_filter(
+			is_array( $index ) ? $index : array(),
+			static function ( $expires ) use ( $now ) {
+				return (int) $expires > $now;
+			}
+		);
 	}
 
 	/**
@@ -965,50 +1034,56 @@ final class NPA_Search {
 			'answer_html'     => isset( $payload['answer_html'] ) ? (string) $payload['answer_html'] : '',
 			'sources'         => isset( $payload['sources'] ) ? (array) $payload['sources'] : array(),
 			'followups'       => isset( $payload['followups'] ) ? (array) $payload['followups'] : array(),
-			'conversation_id' => isset( $payload['conversation_id'] ) ? (string) $payload['conversation_id'] : '',
+			// No conversation_id: it belongs to the visitor who asked.
 			'turn_id'         => isset( $payload['turn_id'] ) ? (string) $payload['turn_id'] : '',
 			'query'           => (string) $query,
 			'time'            => time(),
 		);
 
-		return (bool) set_transient( self::TRANSIENT . self::key( $query ), $keep, $ttl );
+		$name = self::cache_name( $query );
+		if ( ! set_transient( $name, $keep, $ttl ) ) {
+			return false;
+		}
+
+		$index          = self::cache_index();
+		$index[ $name ] = time() + $ttl;
+		if ( count( $index ) > self::MAX_INDEX ) {
+			arsort( $index );
+			$index = array_slice( $index, 0, self::MAX_INDEX, true );
+		}
+		update_option( self::INDEX_OPTION, $index, false );
+
+		return true;
 	}
 
 	/**
-	 * Drop every cached answer.
+	 * Drop every kept answer.
+	 *
+	 * Moving to a new generation is what clears them: no key made before it is
+	 * ever read again, listed in the index or not. Deleting the ones the index
+	 * knows only frees their space early.
 	 *
 	 * @return int Answers removed.
 	 */
 	public function flush_cache() {
-		global $wpdb;
+		$index = self::cache_index();
 
-		$like = $wpdb->esc_like( '_transient_' . self::TRANSIENT ) . '%';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$names = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s", $like ) );
-
-		$count = 0;
-		foreach ( (array) $names as $name ) {
-			if ( delete_transient( substr( (string) $name, strlen( '_transient_' ) ) ) ) {
-				++$count;
-			}
+		update_option( self::GENERATION_OPTION, (int) get_option( self::GENERATION_OPTION, 0 ) + 1, false );
+		foreach ( array_keys( $index ) as $name ) {
+			delete_transient( $name );
 		}
+		delete_option( self::INDEX_OPTION );
 
-		// With an external object cache the rows above do not exist; the
-		// transients expire on their own there.
-		return $count;
+		return count( $index );
 	}
 
 	/**
-	 * How many answers the cache holds right now.
+	 * How many answers are kept right now.
 	 *
 	 * @return int
 	 */
 	public function cache_count() {
-		global $wpdb;
-
-		$like = $wpdb->esc_like( '_transient_' . self::TRANSIENT ) . '%';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name LIKE %s", $like ) );
+		return count( self::cache_index() );
 	}
 
 	// ── Published answers ───────────────────────────────────────────────────
@@ -1104,20 +1179,34 @@ final class NPA_Search {
 		$post      = $posts[0];
 		$reply     = (string) get_post_meta( $post->ID, self::META_REPLY, true );
 		$sources   = get_post_meta( $post->ID, self::META_SOURCES, true );
+		$sources   = is_array( $sources ) ? array_values( $sources ) : array();
 		$followups = get_post_meta( $post->ID, self::META_FOLLOWUPS, true );
+		$parts     = self::extract( $reply, $this->host(), $this->source_hosts() );
+		$as_saved  = self::page_content( $parts['body'], $sources ? $sources : $parts['sources'] );
 
-		if ( '' === trim( $reply ) ) {
-			// Edited into a page without the Markdown kept: show the page's content.
-			$reply = wp_strip_all_tags( (string) $post->post_content );
+		/*
+		 * The page is the answer. While nobody has changed it, the agent's
+		 * Markdown it was made from says the same thing. Once someone has, what
+		 * they wrote is served (0.19.2); before, search went on giving the
+		 * agent's original words however the page was corrected.
+		 */
+		if ( '' !== trim( $reply ) && self::fingerprint( $as_saved ) === self::fingerprint( $post->post_content ) ) {
+			$reply_html  = NPA_Markdown::to_html( $reply );
+			$answer_html = NPA_Markdown::to_html( $parts['body'] );
+			$sources     = $sources ? $sources : $parts['sources'];
+		} else {
+			$page        = self::split_page( $post->post_content );
+			$reply       = NPA_Plain_Text::from_content( $page['body'] );
+			$reply_html  = $page['body'];
+			$answer_html = $page['body'];
+			$sources     = $page['sources'];
 		}
-
-		$parts = self::extract( $reply, $this->host(), $this->source_hosts() );
 
 		return array(
 			'reply'           => $reply,
-			'reply_html'      => NPA_Markdown::to_html( $reply ),
-			'answer_html'     => NPA_Markdown::to_html( $parts['body'] ),
-			'sources'         => is_array( $sources ) && $sources ? array_values( $sources ) : $parts['sources'],
+			'reply_html'      => $reply_html,
+			'answer_html'     => $answer_html,
+			'sources'         => $sources,
 			'followups'       => is_array( $followups ) && $followups ? array_values( $followups ) : $parts['followups'],
 			'conversation_id' => '',
 			'turn_id'         => '',
@@ -1128,6 +1217,100 @@ final class NPA_Search {
 			'query'           => (string) $query,
 			'url'             => (string) get_permalink( $post ),
 			'title'           => get_the_title( $post ),
+		);
+	}
+
+	/**
+	 * The page an answer is saved as.
+	 *
+	 * @param string $body    Answer body, Markdown.
+	 * @param array  $sources Source cards.
+	 * @return string HTML.
+	 */
+	private static function page_content( $body, array $sources ) {
+		$content = NPA_Markdown::to_html( $body );
+		if ( ! $sources ) {
+			return $content;
+		}
+
+		$content .= "\n<h3>" . esc_html__( 'Sources', 'newtide-public-agent' ) . "</h3>\n<ul>";
+		foreach ( $sources as $source ) {
+			if ( empty( $source['url'] ) ) {
+				continue;
+			}
+			$content .= '<li><a href="' . esc_url( $source['url'] ) . '">' . esc_html( ! empty( $source['title'] ) ? $source['title'] : $source['url'] ) . '</a></li>';
+		}
+
+		return $content . '</ul>';
+	}
+
+	/**
+	 * Post content as HTML that is safe to hand to the search page. Shortcodes
+	 * are dropped, not run.
+	 *
+	 * @param string $content Post content.
+	 * @return string
+	 */
+	private static function page_html( $content ) {
+		$content = (string) $content;
+		$html    = has_blocks( $content ) ? do_blocks( $content ) : wpautop( $content );
+
+		return trim( wp_kses_post( strip_shortcodes( NPA_Plain_Text::unwrap_builder( $html ) ) ) );
+	}
+
+	/**
+	 * What a page says, apart from how the editor stores it: its words, links
+	 * and structure. Opening a saved answer in the block editor and pressing
+	 * Update rewrites the markup without changing any of these.
+	 *
+	 * @param string $content Post content.
+	 * @return string
+	 */
+	private static function fingerprint( $content ) {
+		$html = strip_tags( self::page_html( $content ), '<a><strong><b><em><i><h1><h2><h3><h4><h5><h6><ul><ol><li><blockquote><table><tr><th><td><pre><code><img><hr>' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.strip_tags_strip_tags -- an allow-list is needed; the result is only compared.
+		$html = preg_replace_callback(
+			'/<(\/?)([a-z0-9]+)([^>]*)>/i',
+			static function ( $m ) {
+				$link = preg_match( '/\b(?:href|src)=(["\'])(.*?)\1/i', $m[3], $at ) ? ' ' . $at[2] : '';
+				return '<' . $m[1] . strtolower( $m[2] ) . $link . '>';
+			},
+			$html
+		);
+
+		return md5( (string) preg_replace( '/\s+/u', '', html_entity_decode( (string) $html, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
+	}
+
+	/**
+	 * An edited page taken apart: its closing Sources list becomes the source
+	 * cards, the rest is the answer. A page whose list was removed has none.
+	 *
+	 * @param string $content Post content.
+	 * @return array{body:string,sources:array<int,array{title:string,url:string}>}
+	 */
+	private static function split_page( $content ) {
+		$html    = self::page_html( $content );
+		$sources = array();
+		$names   = array_unique( array( 'Sources', __( 'Sources', 'newtide-public-agent' ) ) );
+		$names   = implode( '|', array_map( static fn( $name ) => preg_quote( $name, '/' ), $names ) );
+
+		if ( preg_match( '/<h([2-6])[^>]*>\s*(?:' . $names . ')\s*<\/h\1>\s*<ul[^>]*>((?:(?!<ul\b).)*)<\/ul>\s*$/isu', $html, $m, PREG_OFFSET_CAPTURE ) ) {
+			preg_match_all( '/<a\b[^>]*\bhref=(["\'])(.*?)\1[^>]*>(.*?)<\/a>/is', $m[2][0], $links, PREG_SET_ORDER );
+			foreach ( $links as $link ) {
+				$url   = html_entity_decode( $link[2], ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+				$title = trim( html_entity_decode( wp_strip_all_tags( $link[3] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+				if ( preg_match( '/^https?:\/\//i', $url ) ) {
+					$sources[] = array(
+						'title' => '' !== $title ? $title : $url,
+						'url'   => esc_url_raw( $url ),
+					);
+				}
+			}
+			$html = trim( substr( $html, 0, $m[0][1] ) );
+		}
+
+		return array(
+			'body'    => $html,
+			'sources' => array_slice( $sources, 0, self::MAX_SOURCES ),
 		);
 	}
 
@@ -1156,27 +1339,19 @@ final class NPA_Search {
 			$followups = $parts['followups'];
 		}
 
-		$content = NPA_Markdown::to_html( $parts['body'] );
-		if ( $sources ) {
-			$content .= "\n<h3>" . esc_html__( 'Sources', 'newtide-public-agent' ) . "</h3>\n<ul>";
-			foreach ( $sources as $source ) {
-				if ( empty( $source['url'] ) ) {
-					continue;
-				}
-				$content .= '<li><a href="' . esc_url( $source['url'] ) . '">' . esc_html( ! empty( $source['title'] ) ? $source['title'] : $source['url'] ) . '</a></li>';
-			}
-			$content .= '</ul>';
-		}
-
+		// Kept as shown: page and meta have to describe the same sources.
+		$sources = array_values( array_slice( $sources, 0, self::MAX_SOURCES ) );
+		$content = self::page_content( $parts['body'], $sources );
 		$title = mb_substr( ucfirst( $query ), 0, 200 );
 
 		$id = wp_insert_post(
 			array(
 				'post_type'    => self::POST_TYPE,
 				'post_status'  => 'draft',
-				'post_title'   => $title,
-				'post_content' => $content,
-				'post_excerpt' => wp_trim_words( wp_strip_all_tags( $content ), 30, '…' ),
+				// Slashed, because WordPress unslashes: a chart's JSON needs its backslashes.
+				'post_title'   => wp_slash( $title ),
+				'post_content' => wp_slash( $content ),
+				'post_excerpt' => wp_slash( wp_trim_words( wp_strip_all_tags( $content ), 30, '…' ) ),
 			),
 			true
 		);
@@ -1186,10 +1361,10 @@ final class NPA_Search {
 		}
 
 		update_post_meta( $id, self::META_KEY, self::key( $query ) );
-		update_post_meta( $id, self::META_QUERY, $query );
-		update_post_meta( $id, self::META_REPLY, $reply );
-		update_post_meta( $id, self::META_SOURCES, array_values( array_slice( $sources, 0, self::MAX_SOURCES ) ) );
-		update_post_meta( $id, self::META_FOLLOWUPS, array_values( array_slice( $followups, 0, self::MAX_FOLLOWUPS ) ) );
+		update_post_meta( $id, self::META_QUERY, wp_slash( $query ) );
+		update_post_meta( $id, self::META_REPLY, wp_slash( $reply ) );
+		update_post_meta( $id, self::META_SOURCES, wp_slash( $sources ) );
+		update_post_meta( $id, self::META_FOLLOWUPS, wp_slash( array_values( array_slice( $followups, 0, self::MAX_FOLLOWUPS ) ) ) );
 
 		return (int) $id;
 	}
@@ -1223,7 +1398,8 @@ final class NPA_Search {
 	 * The question itself is kept only with "Keep a log of search terms" on.
 	 * It is what a site owner wants most from a search feature — what people
 	 * came looking for — and it is a search term, not a conversation; but it is
-	 * visitor-typed text, so it is a switch.
+	 * visitor-typed text, so it is a switch, off until the site owner turns it
+	 * on (0.19.2).
 	 *
 	 * @param string $turn_id    Turn id, when the search was a turn.
 	 * @param string $name       answer | cached | published | error.
@@ -1242,7 +1418,7 @@ final class NPA_Search {
 				'kind'       => 'search',
 				'name'       => $name,
 				'latency_ms' => (int) $latency_ms,
-				'detail'     => $this->plugin->settings->get( 'search_log_queries', true ) ? mb_substr( self::clean_query( $query ), 0, 190 ) : '',
+				'detail'     => $this->plugin->settings->get( 'search_log_queries', false ) ? mb_substr( self::clean_query( $query ), 0, 190 ) : '',
 			)
 		);
 	}
@@ -1296,7 +1472,7 @@ final class NPA_Search {
 			'by'      => $by,
 			'latency' => NPA_Diagnostics::percentiles( $latency ),
 			'queries' => array_slice( array_values( $queries ), 0, 12 ),
-			'logged'  => (bool) $this->plugin->settings->get( 'search_log_queries', true ),
+			'logged'  => (bool) $this->plugin->settings->get( 'search_log_queries', false ),
 		);
 	}
 

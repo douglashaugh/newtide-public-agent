@@ -230,7 +230,7 @@ class NPA_Settings {
 			'search_replace'            => true,  // Serve the plugin's page for ?s= searches.
 			'search_matches'            => true,  // List classic matching pages beside the answer.
 			'search_saved_answers'      => true,  // The Answers post type and the "Save as a page" button.
-			'search_log_queries'        => true,  // Keep search terms in the search log.
+			'search_log_queries'        => false, // Keep search terms in the search log. Opt-in: visitors typed them.
 			'search_cache_hours'        => 6,     // Keep an answer this long; 0 = ask every time.
 			'search_heading'            => __( 'Search', 'newtide-public-agent' ),
 			'search_placeholder'        => __( 'Ask a question or search the site', 'newtide-public-agent' ),
@@ -1017,23 +1017,28 @@ class NPA_Settings {
 	 * Turn diagnostics showed real agents answering in 16–28 seconds and being
 	 * cut off at 30. A value an administrator chose is left alone.
 	 *
+	 * 2 (0.19.2): the log of search terms goes off. It was on by default from
+	 * 0.19.0, and saving any tab stored that default, so a stored "on" does not
+	 * show that anyone chose it. Text visitors type is kept only when a site
+	 * owner asks for it.
+	 *
 	 * @return void
 	 */
 	public function maybe_migrate() {
 		$done = (int) get_option( self::MIGRATION_OPTION, 0 );
 
-		if ( $done >= 1 ) {
+		if ( $done >= 2 ) {
 			return;
 		}
 
 		$stored   = get_option( self::OPTION, null );
-		$migrated = self::migrated( $stored );
+		$migrated = self::migrated( $stored, $done );
 
 		if ( $migrated !== $stored ) {
 			update_option( self::OPTION, $migrated );
 		}
 
-		update_option( self::MIGRATION_OPTION, 1, false );
+		update_option( self::MIGRATION_OPTION, 2, false );
 	}
 
 	/**
@@ -1041,11 +1046,20 @@ class NPA_Settings {
 	 * check it without touching the site's real settings.
 	 *
 	 * @param mixed $stored The stored option.
+	 * @param int   $done   The last migration this site has run.
 	 * @return mixed
 	 */
-	public static function migrated( $stored ) {
-		if ( is_array( $stored ) && isset( $stored['agent_timeout'] ) && 30 === (int) $stored['agent_timeout'] ) {
+	public static function migrated( $stored, $done = 0 ) {
+		if ( ! is_array( $stored ) ) {
+			return $stored;
+		}
+
+		if ( $done < 1 && isset( $stored['agent_timeout'] ) && 30 === (int) $stored['agent_timeout'] ) {
 			$stored['agent_timeout'] = 60;
+		}
+
+		if ( $done < 2 && ! empty( $stored['search_log_queries'] ) ) {
+			$stored['search_log_queries'] = false;
 		}
 
 		return $stored;

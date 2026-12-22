@@ -4,7 +4,7 @@ Tags: agent, chat, ai, support, embed
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.19.1
+Stable tag: 0.19.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -88,7 +88,7 @@ Storing transcripts means holding visitor-authored content, which may be persona
 Yes. Without a configured URL and credential the plugin runs against a deterministic mock, so you can build and preview the widget.
 
 = How does agent search work, and what does it cost? =
-A visitor's search goes to the agent as one message, prefaced with a brief that says it is a search and asks for a direct answer, findings with figures, links to this site's pages, and three related questions. The plugin turns the links into source cards and the related questions into follow-up chips, and lists the pages WordPress search finds beside the answer. The same question asked again within the "Keep answers for" window (six hours by default) is served from the kept answer without calling the agent, and a question an administrator has saved and published as an Answer page is served from that page. Each agent-answered search is one turn, under the same throttle and daily cap as the chat. Search terms are kept for 30 days in the diagnostic log (switch off under Search → Search terms) so Service Status can show what visitors ask most. The results page is never indexed by search engines; published Answer pages are.
+A visitor's search goes to the agent as one message, prefaced with a brief that says it is a search and asks for a direct answer, findings with figures, links to this site's pages, and three related questions. The plugin turns the links into source cards and the related questions into follow-up chips, and lists the pages WordPress search finds beside the answer. The same question asked again within the "Keep answers for" window (six hours by default) is served from the kept answer without calling the agent, and a question an administrator has saved and published as an Answer page is served from that page. Each agent-answered search is one turn, under the same throttle and daily cap as the chat. Service Status counts searches; to see what visitors ask most, switch on the log of search terms (Search → Search terms), which keeps their words for 30 days. It is off by default. The results page is never indexed by search engines; published Answer pages are.
 
 = Does the plugin prevent abuse or control cost? =
 Those are enforced by the gateway. The plugin offers an optional courtesy daily cap and a per-request throttle, but the authoritative controls live gateway-side.
@@ -104,6 +104,36 @@ Those are enforced by the gateway. The plugin offers an optional courtesy daily 
 7. The chat widget on the front end.
 
 == Changelog ==
+
+= 0.19.2 =
+**Search privacy fixes, and page-builder sites the agent can read.** An
+update worth taking promptly if visitors use "Continue in chat" under search
+answers.
+
+* **Each visitor continues their own conversation** — a kept answer carried
+  the conversation of whoever asked first, so "Continue in chat" could put
+  several visitors in one conversation, and the agent could draw on what one
+  said when answering another. Everyone now gets a conversation of their own,
+  starting with the question and answer on their screen. Answers kept before
+  the update are dropped.
+* **Search terms are logged only if you ask** — the log of what visitors
+  search for was on by default. It is now off, and this update switches it off
+  on existing sites, because a stored "on" could not be told from the old
+  default. Turn it back on under Search → Search terms. Searches are counted
+  either way, and terms already logged age out within 30 days.
+* **Edited answers are served as edited** — correcting a published Answer
+  changed the page but not what search showed, which stayed the agent's
+  original words. Search now serves the page as it reads, sources included.
+* **"Clear kept answers" works on every host** — where WordPress keeps
+  temporary data in an object cache (WordPress.com and Pressable among them)
+  the count read zero and there was nothing to press.
+* **Site knowledge reads Divi pages** — the agent received layout code mixed
+  into the text of pages built with Divi, and on some requests could have
+  received nothing. It now gets the words and headings alone, as do the
+  matching pages beside a search answer. Also covers WPBakery, Avada and
+  Enfold; the `npa_builder_shortcode_prefixes` filter adds others.
+* Turn diagnostics no longer says "1 times helpful", and a chart in an answer
+  saved as a page keeps its data intact.
 
 = 0.19.1 =
 **Matching pages for questions.** WordPress search wants every word of the
@@ -1018,6 +1048,9 @@ Initial build (feature-complete against the mock gateway):
 * Embed mode (Connection mode = Embed): injects RisingTide's official agent-embed.js widget using a publishable pk_ key, honouring the enable / audience / per-page-exclusion gates. Floating (site-wide bubble) or inline (via the shortcode/block) placement. The existing Proxy mode (the plugin's own widget through a server-side gateway) remains the default.
 
 == Upgrade Notice ==
+
+= 0.19.2 =
+Privacy fix: visitors who continue a kept search answer in chat no longer share a conversation. The log of search terms is now off unless you turn it on.
 
 = 0.19.1 =
 The matching pages beside a search answer now appear for question-form searches, not only for keywords.

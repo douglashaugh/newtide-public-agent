@@ -63,10 +63,12 @@ $npa_secs = static function ( $ms ) {
 <p class="npa-diag__ratings">
 	<?php
 	printf(
-		/* translators: 1: thumbs-up count, 2: thumbs-down count. */
-		esc_html__( 'Visitors rated replies %1$d times helpful and %2$d times not helpful in the last 7 days.', 'newtide-public-agent' ),
-		(int) $npa_ratings['up'],
-		(int) $npa_ratings['down']
+		/* translators: 1: "3 times" (rated helpful), 2: "1 time" (rated not helpful). */
+		esc_html__( 'In the last 7 days, visitors rated replies helpful %1$s and not helpful %2$s.', 'newtide-public-agent' ),
+		/* translators: %d: how many times. */
+		esc_html( sprintf( _n( '%d time', '%d times', (int) $npa_ratings['up'], 'newtide-public-agent' ), (int) $npa_ratings['up'] ) ),
+		/* translators: %d: how many times. */
+		esc_html( sprintf( _n( '%d time', '%d times', (int) $npa_ratings['down'], 'newtide-public-agent' ), (int) $npa_ratings['down'] ) )
 	);
 	?>
 </p>

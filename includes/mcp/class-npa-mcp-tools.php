@@ -660,23 +660,14 @@ class NPA_MCP_Tools {
 	/**
 	 * Reduce a post to readable prose.
 	 *
-	 * strip_shortcodes() runs first and do_shortcode() is never called. Executing
-	 * shortcodes would render whole embedded applications — galleries, forms,
-	 * dashboards — into a payload the agent expects to hold sentences, and
-	 * leaving them unexpanded would hand it raw [shortcode] syntax to puzzle
-	 * over. Neither is text worth reading.
+	 * Shortcodes are removed and never executed, and page-builder layout is
+	 * taken off the prose it wraps. See NPA_Plain_Text.
 	 *
 	 * @param WP_Post $post Post to render.
 	 * @return string
 	 */
 	private function post_text( WP_Post $post ) {
-		$text = strip_shortcodes( $post->post_content );
-		$text = wp_strip_all_tags( $text, false );
-		$text = html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
-		$text = preg_replace( "/[ \t]+/", ' ', $text );
-		$text = preg_replace( "/\n{3,}/", "\n\n", (string) $text );
-
-		return trim( (string) $text );
+		return NPA_Plain_Text::from_content( $post->post_content );
 	}
 
 	/**

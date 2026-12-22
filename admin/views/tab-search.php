@@ -105,10 +105,10 @@ $npa_replaces = $npa_search->replaces_search();
 				<th scope="row"><?php esc_html_e( 'Search terms', 'newtide-public-agent' ); ?></th>
 				<td>
 					<label>
-						<input type="checkbox" name="<?php echo esc_attr( $npa_opt ); ?>[search_log_queries]" value="1" <?php checked( (bool) $settings->get( 'search_log_queries', true ) ); ?> />
+						<input type="checkbox" name="<?php echo esc_attr( $npa_opt ); ?>[search_log_queries]" value="1" <?php checked( (bool) $settings->get( 'search_log_queries', false ) ); ?> />
 						<?php esc_html_e( 'Keep a log of what visitors search for.', 'newtide-public-agent' ); ?>
 					</label>
-					<p class="description"><?php esc_html_e( 'The most-asked questions appear under Service Status → Search, which is how you find what the site should cover next. Search terms only, kept 30 days with the other diagnostic events, never tied to a visitor. Off, searches are still counted, without their words.', 'newtide-public-agent' ); ?></p>
+					<p class="description"><?php esc_html_e( 'The most-asked questions appear under Service Status → Search, which is how you find what the site should cover next. Off by default, because visitors typed them: mention it in your privacy notice if you turn it on. Search terms only, kept 30 days with the other diagnostic events, never tied to a visitor. Off, searches are still counted, without their words.', 'newtide-public-agent' ); ?></p>
 				</td>
 			</tr>
 			<tr>

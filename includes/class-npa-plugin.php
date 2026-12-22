@@ -317,6 +317,7 @@ final class NPA_Plugin {
 		require_once NPA_PLUGIN_DIR . 'includes/class-npa-budget.php';
 		require_once NPA_PLUGIN_DIR . 'includes/class-npa-diagnostics.php';
 		require_once NPA_PLUGIN_DIR . 'includes/class-npa-conversation.php';
+		require_once NPA_PLUGIN_DIR . 'includes/class-npa-plain-text.php';
 		require_once NPA_PLUGIN_DIR . 'includes/class-npa-context.php';
 		require_once NPA_PLUGIN_DIR . 'includes/class-npa-markdown.php';
 		require_once NPA_PLUGIN_DIR . 'includes/class-npa-stream.php';
@@ -2096,6 +2097,31 @@ final class NPA_Plugin {
 				$checks[] = array(
 					'label' => __( 'Shortcodes are stripped from content, not executed or left raw', 'newtide-public-agent' ),
 					'pass'  => $stripped,
+				);
+
+				// Page builders keep the prose inside their shortcodes (0.19.2).
+				$divi  = '[et_pb_section fb_built="1" global_colors_info="{%22gcid-1%22:%91%22color%22%93}"][et_pb_row][et_pb_column type="4_4"]'
+					. '[et_pb_text admin_label="Big Headline" header_font_size="50px"]<h2>We get you.</h2><p>Because we are you.</p>[/et_pb_text]'
+					. '[et_pb_blurb title="Data Helm" image="https://example.test/a.png"]Clean, AI-ready data.[/et_pb_blurb]'
+					. '[et_pb_button button_text="Talk to us" button_url="@ET-DC@abc=@"][/et_pb_button]'
+					. '[et_pb_code]<style>.x{color:red}</style>[/et_pb_code][/et_pb_column][/et_pb_row][/et_pb_section]';
+				$loose = NPA_Plain_Text::from_content( $divi );
+				$known = array();
+				foreach ( array( 'et_pb_section', 'et_pb_row', 'et_pb_column', 'et_pb_text', 'et_pb_blurb' ) as $tag ) {
+					if ( ! shortcode_exists( $tag ) ) {
+						add_shortcode( $tag, '__return_empty_string' );
+						$known[] = $tag;
+					}
+				}
+				$registered = NPA_Plain_Text::from_content( $divi );
+				foreach ( $known as $tag ) {
+					remove_shortcode( $tag );
+				}
+				$checks[] = array(
+					'label' => __( 'A page built in Divi is read as its words, headings included, with no layout code — whether or not Divi’s shortcodes are registered', 'newtide-public-agent' ),
+					'pass'  => $loose === $registered
+						&& array( 'We get you.', 'Because we are you.', 'Data Helm', 'Clean, AI-ready data.', 'Talk to us' ) === array_values( array_filter( explode( "\n", $loose ), 'strlen' ) )
+						&& 'See [1] and [sic].' === NPA_Plain_Text::from_content( 'See [1] and [sic].' ),
 				);
 
 				// Every result must stay inside the context budget.
@@ -4634,7 +4660,14 @@ Second line." );
 					'store_transcripts'    => false,
 					'conversation_memory'  => true,
 				);
-				delete_transient( NPA_Search::TRANSIENT . NPA_Search::key( $question ) );
+
+				// The site's own kept answers sit out the suite: a generation
+				// and an index of its own, put back at the end.
+				$real_generation = get_option( NPA_Search::GENERATION_OPTION, null );
+				$real_index      = get_option( NPA_Search::INDEX_OPTION, null );
+				$threads         = array();
+				update_option( NPA_Search::GENERATION_OPTION, 1000000 + wp_rand( 1, 1000000 ), false );
+				delete_option( NPA_Search::INDEX_OPTION );
 
 				NPA_Settings::begin_test_override( $fixture );
 				$turn_a = NPA_Diagnostics::new_turn_id();
@@ -4676,6 +4709,27 @@ Second line." );
 						&& ( $data_a['answer_html'] ?? 'x' ) === ( $data_b['answer_html'] ?? 'y' )
 						&& ( $data_a['sources'] ?? 'x' ) === ( $data_b['sources'] ?? 'y' )
 						&& $ev_b && 'cached' === $ev_b['name'],
+				);
+
+				// Two visitors, one kept answer, two conversations (0.19.2).
+				NPA_Settings::begin_test_override( $fixture );
+				$turn_f = NPA_Diagnostics::new_turn_id();
+				$used[] = $turn_f;
+				$data_f = $ask( $server, $question, $turn_f )->get_data();
+				NPA_Settings::end_test_override();
+				$id_a      = (string) ( $data_a['conversation_id'] ?? '' );
+				$id_b      = (string) ( $data_b['conversation_id'] ?? '' );
+				$id_f      = (string) ( $data_f['conversation_id'] ?? '' );
+				$threads   = array( $id_a, $id_b, $id_f );
+				$history_b = NPA_Conversation::load( $id_b );
+				NPA_Conversation::append( $id_b, 'Only the second visitor said this', 'Noted.' );
+				$checks[] = array(
+					'label' => __( 'Everyone who gets a kept answer gets a conversation of their own to continue, starting with that answer and never holding what another visitor said', 'newtide-public-agent' ),
+					'pass'  => NPA_Conversation::is_valid_id( $id_b ) && NPA_Conversation::is_valid_id( $id_f )
+						&& 3 === count( array_unique( $threads ) )
+						&& 1 === count( $history_b ) && false !== strpos( $history_b[0]['agent'], 'forty-two' ) && false !== strpos( $history_b[0]['visitor'], $token )
+						&& 1 === count( NPA_Conversation::load( $id_f ) )
+						&& '' === ( $search->cache_get( $question )['conversation_id'] ?? 'x' ),
 				);
 
 				// An administrator asking again bypasses the kept answer.
@@ -4747,6 +4801,71 @@ Second line." );
 						&& $ev_e && 'published' === $ev_e['name'],
 				);
 
+				array_push( $threads, (string) ( $data_c['conversation_id'] ?? '' ), (string) ( $data_d['conversation_id'] ?? '' ), (string) ( $data_e['conversation_id'] ?? '' ) );
+				$checks[]  = array(
+					'label' => __( 'A published answer starts a conversation of the visitor’s own too', 'newtide-public-agent' ),
+					'pass'  => NPA_Conversation::is_valid_id( (string) ( $data_e['conversation_id'] ?? '' ) ) && 1 === count( NPA_Conversation::load( (string) $data_e['conversation_id'] ) ),
+				);
+
+				// The page is edited: search serves the edit (0.19.2).
+				$as_markdown = (string) ( $data_e['answer_html'] ?? '' );
+				$original    = $post_id > 0 ? get_post( $post_id )->post_content : '';
+				$blocks      = preg_replace( '/<p>(.*?)<\/p>/s', "<!-- wp:paragraph -->\n<p>$1</p>\n<!-- /wp:paragraph -->\n", $original );
+				$blocks      = preg_replace( '/<h3>(.*?)<\/h3>/s', "<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">$1</h3>\n<!-- /wp:heading -->\n", $blocks );
+				wp_update_post( wp_slash( array( 'ID' => $post_id, 'post_content' => $blocks ) ) );
+				$resaved = $search->published_answer( $question );
+				$edited  = str_replace( 'forty-two', 'forty-three', $original );
+				$edited  = str_replace( '</ul>', '<li><a href="' . esc_url( home_url( '/added/' ) ) . '">Added by hand</a></li></ul>', $edited );
+				wp_update_post( wp_slash( array( 'ID' => $post_id, 'post_content' => $edited . '' ) ) );
+				$changed = $search->published_answer( $question );
+				wp_update_post( wp_slash( array( 'ID' => $post_id, 'post_content' => '<p>Rewritten by the owner.</p><script>alert(1)</script>' ) ) );
+				$rewritten = $search->published_answer( $question );
+				$checks[]  = array(
+					'label' => __( 'A published answer that has been edited is served as edited, sources included; one only re-saved by the block editor is served as before', 'newtide-public-agent' ),
+					'pass'  => '' !== $as_markdown && $blocks !== $original && $as_markdown === ( $resaved['answer_html'] ?? '' )
+						&& false !== strpos( $changed['answer_html'] ?? '', 'forty-three' ) && false === strpos( $changed['answer_html'] ?? 'forty-two', 'The answer is forty-two' )
+						&& false === strpos( $changed['answer_html'] ?? '', 'Added by hand' )
+						&& in_array( home_url( '/added/' ), array_column( $changed['sources'] ?? array(), 'url' ), true )
+						&& false !== strpos( $changed['reply'] ?? '', 'forty-three' )
+						&& '<p>Rewritten by the owner.</p>' === substr( $rewritten['answer_html'] ?? '', 0, 30 ) && false === strpos( $rewritten['answer_html'] ?? '<script', '<script' )
+						&& array() === ( $rewritten['sources'] ?? null ),
+				);
+
+				// Clearing works where transients are not rows in the options table.
+				NPA_Settings::begin_test_override( $fixture );
+				$search->flush_cache();
+				$was_external = wp_using_ext_object_cache( true );
+				$kept_one = 'Kept one ' . $token;
+				$search->cache_set( $kept_one, array( 'reply' => 'One.' ) );
+				$search->cache_set( 'Kept two ' . $token, array( 'reply' => 'Two.' ) );
+				$held    = $search->cache_count();
+				$found   = $search->cache_get( $kept_one );
+				$cleared = $search->flush_cache();
+				$gone    = $search->cache_get( $kept_one );
+				$left    = $search->cache_count();
+				NPA_Settings::end_test_override();
+				wp_using_ext_object_cache( (bool) $was_external );
+				$checks[] = array(
+					'label' => __( 'Kept answers are counted and cleared on a host that stores them in an object cache rather than the database', 'newtide-public-agent' ),
+					'pass'  => 2 === $held && 'One.' === ( $found['reply'] ?? '' ) && 2 === $cleared && null === $gone && 0 === $left,
+				);
+
+				// Search terms are opt-in.
+				NPA_Settings::begin_test_override( array_merge( $fixture, array( 'search_log_queries' => false ) ) );
+				$turn_g = NPA_Diagnostics::new_turn_id();
+				$used[] = $turn_g;
+				$search->record( $turn_g, 'cached', 0, $question );
+				$ev_g = $store->find_event( $turn_g, 'search' );
+				NPA_Settings::end_test_override();
+				$migrated = NPA_Settings::migrated( array( 'agent_timeout' => 30, 'search_log_queries' => true ), 1 );
+				$checks[] = array(
+					'label' => __( 'What visitors search for is logged only once the site owner turns that on: off by default, switched off by the update, counted without the words', 'newtide-public-agent' ),
+					'pass'  => false === NPA_Settings::defaults()['search_log_queries']
+						&& false === $migrated['search_log_queries'] && 30 === $migrated['agent_timeout']
+						&& true === NPA_Settings::migrated( array( 'search_log_queries' => true ), 2 )['search_log_queries']
+						&& $ev_g && '' === (string) $ev_g['detail'],
+				);
+
 				// Refusals.
 				NPA_Settings::begin_test_override( array_merge( $fixture, array( 'search_enabled' => false ) ) );
 				$off = $ask( $server, $question, NPA_Diagnostics::new_turn_id() );
@@ -4786,7 +4905,24 @@ Second line." );
 				$this->reset_gateway_client();
 				delete_transient( $ip_key );
 				delete_transient( 'npa_rl_' . md5( 'unknown' ) );
-				delete_transient( NPA_Search::TRANSIENT . NPA_Search::key( $question ) );
+				NPA_Settings::begin_test_override( $fixture );
+				$search->flush_cache();
+				NPA_Settings::end_test_override();
+				foreach (
+					array(
+						NPA_Search::GENERATION_OPTION => $real_generation,
+						NPA_Search::INDEX_OPTION      => $real_index,
+					) as $name => $value
+				) {
+					if ( null === $value ) {
+						delete_option( $name );
+					} else {
+						update_option( $name, $value, false );
+					}
+				}
+				foreach ( $threads as $id ) {
+					NPA_Conversation::forget( $id );
+				}
 				foreach ( $used as $id ) {
 					$store->delete_turn( $id );
 				}

@@ -19,6 +19,8 @@ $npa_options = array(
 	'npa_schema_version',
 	'npa_settings_migration',
 	'npa_search_rewrite',
+	'npa_search_generation',
+	'npa_search_index',
 );
 
 foreach ( $npa_options as $npa_option ) {

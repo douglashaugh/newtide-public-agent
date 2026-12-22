@@ -306,7 +306,7 @@ class NPA_Rest {
 		if ( null !== $published ) {
 			$published['turn_id'] = $turn_id;
 			$search->record( $turn_id, 'published', 0, $query );
-			return new WP_REST_Response( $published, 200 );
+			return new WP_REST_Response( $search->own_conversation( $published, $query ), 200 );
 		}
 
 		/*
@@ -319,7 +319,7 @@ class NPA_Rest {
 			$cached = $search->cache_get( $query );
 			if ( null !== $cached ) {
 				$search->record( $turn_id, 'cached', 0, $query );
-				return new WP_REST_Response( $cached, 200 );
+				return new WP_REST_Response( $search->own_conversation( $cached, $query ), 200 );
 			}
 		}
 
